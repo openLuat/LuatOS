@@ -3223,6 +3223,15 @@ static int get_ldnumber (	/* Returns logical drive number (-1:invalid drive numb
 	const TCHAR** path		/* Pointer to pointer to the path name */
 )
 {
+	int diskio_vol = disk_find_vol(*path);
+	if (diskio_vol >= 0) {
+		return diskio_vol;
+	}	
+	diskio_vol = disk_get_currnt_vol();
+	if (diskio_vol >= 0) {
+		return diskio_vol;
+	}
+
 	const TCHAR *tp;
 	const TCHAR *tt;
 	TCHAR chr;

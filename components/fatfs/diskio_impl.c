@@ -8,11 +8,12 @@
 /*-----------------------------------------------------------------------*/
 
 #include "luat_base.h"
+#include "luat_mem.h"
 #include "luat_spi.h"
 #include "luat_timer.h"
 #include "luat_gpio.h"
 #include "luat_rtos.h"
-#include "luat_mem.h"
+#include <stdint.h>
 
 #ifdef __LUATOS__
 #include "lauxlib.h"
@@ -21,62 +22,155 @@
 #include "ff.h"			/* Obtains integer types */
 #include "diskio.h"		/* Declarations of disk functions */
 
-#define LUAT_LOG_TAG "luat.fatfs"
+#define LUAT_LOG_TAG "diskio"
 #include "luat_log.h"
+
+#define __FATFS_POWER_PIN_ENABLE__ 0x8000
 BYTE FATFS_DEBUG = 0; // debug log, 0 -- disable , 1 -- enable
-uint8_t FATFS_NO_CRC_CHECK = 0;
-uint16_t FATFS_WRITE_TO = 100;
+
 
 static block_disk_t disks[FF_VOLUMES+1] = {0};
-static void* s_bound_fs[FF_VOLUMES] = {0};
-static BYTE s_power_pin[FF_VOLUMES];
-static WORD s_power_delay[FF_VOLUMES];
-static uint8_t s_power_inited = 0;
+static WORD _power_delay[FF_VOLUMES];
+static WORD _power_pin[FF_VOLUMES];
 
-static void diskio_power_init_once(void) {
-	if (s_power_inited)
-		return;
-	for (int i = 0; i < FF_VOLUMES; i++) {
-		s_power_pin[i] = 0xff;
-		s_power_delay[i] = 1;
+/* 挂载槽位, 下标即 FatFs 逻辑盘号 pdrv */
+typedef struct {
+	FATFS* fs;
+	char mount_point[16];
+	uint8_t mount_point_len;
+	uint8_t mode;
+	uint8_t index;
+	uint8_t used:1;
+	uint8_t fs_is_alloc:1;
+}fatfs_mount_slot_t;
+static fatfs_mount_slot_t _slot[FF_VOLUMES];
+static int _current_vol = -1;
+
+void disk_set_current_vol(BYTE vol)
+{
+	if (vol < FF_VOLUMES) {
+		_current_vol = vol;
+	} else {
+		_current_vol = -1;
 	}
-	s_power_inited = 1;
 }
 
-int diskio_alloc_pdrv(void) {
+int disk_get_currnt_vol(void) {
+	return _current_vol;
+}
+
+int disk_find_vol(const char *path)
+{
 	for (int i = 0; i < FF_VOLUMES; i++) {
-		if (disks[i].opts == NULL)
-			return i;
+		if (_slot[i].used && !memcmp(_slot[i].mount_point, path, _slot[i].mount_point_len)) {
+			if (!path[_slot[i].mount_point_len]) {
+				LLOGD("find slot %d for path %s", i, path);
+				return i;
+			}
+		}
 	}
 	return -1;
 }
 
-void diskio_bind_fs(BYTE pdrv, void* fs) {
-	if (pdrv < FF_VOLUMES)
-		s_bound_fs[pdrv] = fs;
-}
-
-void diskio_unbind_fs(BYTE pdrv) {
-	if (pdrv < FF_VOLUMES)
-		s_bound_fs[pdrv] = NULL;
-}
-
-int diskio_pdrv_of_fs(void* fs) {
-	if (fs == NULL)
+int disk_alloc_vol(const char *path, FATFS* fs, uint8_t mode, uint8_t index)
+{
+	if (strlen(path) > 16) {
+		LLOGE("path %s name too long", path);
 		return -1;
+	}
 	for (int i = 0; i < FF_VOLUMES; i++) {
-		if (s_bound_fs[i] == fs)
+		if (_slot[i].used) {
+			if (!_slot[i].fs) {
+				_slot[i].used = 0;
+				_slot[i].fs_is_alloc = 0;
+			} else {
+				if (!memcmp(_slot[i].mount_point, path, _slot[i].mount_point_len)) {
+					LLOGD("slot %d already alloc for path %s", i, path);
+					if ((_slot[i].mode == mode) && (_slot[i].index == index)) {
+						if (!fs || (_slot[i].fs == fs)) {
+							memset(_slot[i].fs, 0, sizeof(FATFS));
+							_slot[i].fs->pdev = i;
+							return i;
+						} else {
+							LLOGE("but fs point not match %p-%p", _slot[i].fs, fs);
+							return -1;
+						}
+						
+					} else {
+						LLOGE("but mode or index not match  mode %d-%d, index %d-%d", _slot[i].mode, mode,
+							_slot[i].index, index);
+						return -1;
+					}
+				}
+			}
+		}
+
+	}
+	for (int i = 0; i < FF_VOLUMES; i++) {
+		if (!_slot[i].used) {
+			LLOGD("slot %d alloc for path %s", i, path);
+			_slot[i].used = 1;
+			_slot[i].mount_point_len = strlen(path);
+			_slot[i].mode = mode;
+			_slot[i].index = index;
+			memcpy(_slot[i].mount_point, path, _slot[i].mount_point_len);
+			if (fs) {
+				_slot[i].fs = fs;
+				_slot[i].fs_is_alloc = 0;
+			} else {
+				_slot[i].fs = luat_heap_malloc(sizeof(FATFS));
+				if (_slot[i].fs == NULL) {
+					LLOGD("out of memory when malloc FATFS");
+					return -1;
+				}
+				_slot[i].fs_is_alloc = 1;
+			}
+			memset(_slot[i].fs, 0, sizeof(FATFS));
+			_slot[i].fs->pdev = i;
 			return i;
+		}
 	}
 	return -1;
 }
 
-void diskio_set_power(BYTE pdrv, BYTE pin, WORD delay) {
-	if (pdrv >= FF_VOLUMES)
+void disk_release_vol(const char *path)
+{
+	for (int i = 0; i < FF_VOLUMES; i++) {
+		if (_slot[i].used && !memcmp(_slot[i].mount_point, path, _slot[i].mount_point_len)) {
+			LLOGD("release slot %d path %s", i, path);
+			_slot[i].used = 0;
+			if (_slot[i].fs_is_alloc) {
+				luat_heap_free(_slot[i].fs);
+			}
+			_slot[i].fs = NULL;
+			_slot[i].fs_is_alloc = 0;
+		}
+	}
+}
+
+FATFS* disk_get_fs(BYTE vol)
+{
+	if (vol >= FF_VOLUMES) {
+		return NULL;
+	}
+	return _slot[vol].fs;
+}
+
+int disk_get_mode(BYTE vol)
+{
+	if (vol >= FF_VOLUMES) {
+		return -1;
+	}
+	return _slot[vol].mode;
+}
+
+void disk_set_power_pin(BYTE pdrv, BYTE pin, WORD delay)
+{
+	if (pdrv >= FF_VOLUMES) {
 		return;
-	diskio_power_init_once();
-	s_power_pin[pdrv] = pin;
-	s_power_delay[pdrv] = delay;
+	}
+	_power_pin[pdrv] = pin | __FATFS_POWER_PIN_ENABLE__;
+	_power_delay[pdrv] = delay;
 }
 
 DSTATUS disk_initialize (BYTE pdrv) {
@@ -86,12 +180,12 @@ DSTATUS disk_initialize (BYTE pdrv) {
 		LLOGD("NOTRDY >> %d", pdrv);
 		return RES_NOTRDY;
 	}
-	diskio_power_init_once();
-	if (s_power_pin[pdrv] != 0xff)
+	if (_power_pin[pdrv] & __FATFS_POWER_PIN_ENABLE__)
 	{
-		luat_gpio_mode(s_power_pin[pdrv], Luat_GPIO_OUTPUT, LUAT_GPIO_PULLUP, 0);
-		luat_rtos_task_sleep(s_power_delay[pdrv]);
-		luat_gpio_mode(s_power_pin[pdrv], Luat_GPIO_OUTPUT, LUAT_GPIO_PULLUP, 1);
+		uint8_t pin = _power_pin[pdrv] & 0x00ff;
+		luat_gpio_mode(pin, Luat_GPIO_OUTPUT, LUAT_GPIO_PULLUP, 0);
+		luat_rtos_task_sleep(_power_delay[pdrv]);
+		luat_gpio_mode(pin, Luat_GPIO_OUTPUT, LUAT_GPIO_PULLUP, 1);
 	}
 	return disks[pdrv].opts->initialize(disks[pdrv].userdata);
 }
@@ -143,6 +237,7 @@ DRESULT diskio_open(BYTE pdrv, block_disk_t * disk) {
 	return RES_OK;
 }
 
+#include "luat_mem.h"
 DRESULT diskio_close(BYTE pdrv) {
 	if (pdrv >= FF_VOLUMES || disks[pdrv].opts == NULL) {
 		return RES_NOTRDY;
@@ -150,10 +245,9 @@ DRESULT diskio_close(BYTE pdrv) {
 	if (disks[pdrv].opts->close) {
 		disks[pdrv].opts->close(disks[pdrv].userdata);
 	}
-	else if (disks[pdrv].userdata) {
-		luat_heap_free(disks[pdrv].userdata);
-	}
 	disks[pdrv].opts = NULL;
+	if (disks[pdrv].userdata)
+		luat_heap_free(disks[pdrv].userdata);
 	disks[pdrv].userdata = NULL;
 	return RES_OK;
 }
@@ -172,3 +266,4 @@ DWORD get_fattime (void) {
 			| ((tm->tm_sec % 60) >> 1)
 	;
 }
+

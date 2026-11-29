@@ -14,6 +14,8 @@ static struct luat_display_panel *panels[] = {
     &rgb_panel_nv3052c,
 #endif
 #ifdef LUAT_USE_MIPI_INF
+    &dsi_panel_jd9168s,
+    &dsi_panel_ft8756,
     &dsi_panel_st7701s,
 #endif
 #ifdef LUAT_USE_SPI_INF

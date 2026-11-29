@@ -18,6 +18,8 @@ extern struct luat_display_panel dsi_panel_custom;
 extern struct luat_display_panel dsi_panel_ili9881c;
 extern struct luat_display_panel dsi_panel_hx8279;
 extern struct luat_display_panel dsi_panel_ft8201p;
+extern struct luat_display_panel dsi_panel_jd9168s;
+extern struct luat_display_panel dsi_panel_ft8756;
 
 /*LVDS面板列表*/
 extern struct luat_display_panel lvds_panel_custom;

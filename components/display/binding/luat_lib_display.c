@@ -228,6 +228,8 @@ static const display_panel_reg_t panel_regs[] =
     {"ili9881c","dsi",  &dsi_panel_ili9881c},
     {"hx8279",  "dsi",  &dsi_panel_hx8279},
     {"ft8201p", "dsi",  &dsi_panel_ft8201p},
+    {"jd9168s", "dsi",  &dsi_panel_jd9168s},
+    {"ft8756",  "dsi",  &dsi_panel_ft8756},
 #endif
 #ifdef LUAT_USE_SPI_INF
     {"st7789",  "spi",  &spi_panel_st7789},

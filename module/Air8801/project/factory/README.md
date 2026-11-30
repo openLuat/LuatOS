@@ -26,10 +26,14 @@ K8801_<TTL|232>_<LCD|CTP|RTP>_<尺寸>_<宽>x<高>[_<尾段>]
 `PROJECT` 必须是 ASCII 型号字符串（LuaTools 工程标识；云端 FOTA 也按它鉴权）。
 本工程是厂测整包，不走云端 FOTA，故不设 `PROJECT_KEY`。
 
-### 可选型号（7 寸 1024×600）
+### 可选型号（7 寸）
 
 | PROJECT（`main.lua`） | 屏 | 触摸 | 串口 | profile |
 | --- | --- | --- | --- | --- |
+| `K8801_TTL_RTP_7_800x480_1` | 7 寸 800×480 | NS2009 四线电阻 | TTL | `800x480` |
+| `K8801_232_RTP_7_800x480_1` | 7 寸 800×480 | NS2009 四线电阻 | RS232 | `800x480` |
+| `K8801_TTL_CTP_7_800x480_1` | 7 寸 800×480 | GT911 电容 | TTL | `800x480` |
+| `K8801_TTL_LCD_7_800x480_1` | 7 寸 800×480 | 裸屏 | TTL | `800x480` |
 | `K8801_TTL_LCD_7_1024x600_1` | 7 寸 1024×600 | 裸屏 | TTL | `1024x600` |
 | `K8801_232_LCD_7_1024x600_1` | 7 寸 1024×600 | 裸屏 | RS232 | `1024x600` |
 | `K8801_TTL_CTP_7_1024x600_1` | 7 寸 1024×600 | GT911 电容 | TTL | `1024x600` |
@@ -37,10 +41,16 @@ K8801_<TTL|232>_<LCD|CTP|RTP>_<尺寸>_<宽>x<高>[_<尾段>]
 | `K8801_TTL_RTP_7_1024x600_1` | 7 寸 1024×600 | NS2009 四线电阻 | TTL | `1024x600` |
 | `K8801_232_RTP_7_1024x600_1` | 7 寸 1024×600 | NS2009 四线电阻 | RS232 | `1024x600` |
 
-当前实物：7 寸 1024×600 电阻触摸 + TTL，首板 = `K8801_TTL_RTP_7_1024x600_1`
-（原 `Air8801_7inch_1024x600_Resistive_000_V000`）。`800x480` / `1280x800` 未列入上表，但语法合法：
-`config/air8801_config.lua` 的 `panels` 里已有 `800x480` / `1280x800`，直接写
-`K8801_TTL_CTP_7_800x480_1` 就能跑。
+当前实物：7 寸 **800×480 电阻触摸 + TTL**，机型 = `K8801_TTL_RTP_7_800x480_1`。
+800×480 与 1024×600 的区别只有三处：`panels` 的 `w/h`、`pclk_hz`（33 MHz）、`font`（16）；
+RGB 前后沿沿用四档电容屏共用的 `cap_timing`，界面按实际内容区自动重排（左栏、卡片、
+设置页导航宽度、主题页角标都取自实时几何，没有写死坐标）。
+
+`1280x800` 未列入上表，但语法合法：`config/air8801_config.lua` 的 `panels` 里已有该
+profile，直接写 `K8801_TTL_RTP_7_1280x800_1` 就能跑。
+
+> 800×480 的电阻标定独立存档（fskv 键 `air8801_cal_800x480`），与 1024×600 的标定互不影响；
+> 从 1024×600 换到 800×480 必须重做一次四点标定。
 
 型号由 `core/platform_loader.lua` 的 `parse_model()` 解析，各段直接落到配置：
 
@@ -81,6 +91,7 @@ J101 同一组引脚既能走 TTL 也能走 RS232，单板只贴一条支路，�
 | 主控 / 模组 | **K8801 V0**（原 Air8801 V0），芯片 **Air1101 / CCM4211**（须 CCM4211 专用底包，非 Air1101 通用固件；启动时会校验 `hmeta.chip()`） |
 | 屏接口 | RGB565 40 针（J200），`LCD_DISP = GPIO15`，`LCD_3V3` 随 VBAT 上电，背光由 PWM3 驱动 |
 | 首板屏 | QT-TPM169-7.0，7 英寸 1024×600，像素时钟 51 MHz |
+| 当前屏 | 7 英寸 **800×480**，像素时钟 33 MHz，电阻触摸（`K8801_TTL_RTP_7_800x480_1`） |
 | 屏型覆盖 | 裸屏（`LCD`，无触摸）/ 电容（`CTP`，GT911）/ 电阻（`RTP`，NS2009），由 `PROJECT` 的屏型段决定 |
 | 触摸（电阻） | 纳芯微 **NS2009**，四线电阻，I²C1（SDA GPIO38 / SCL GPIO39），PENIRQ = GPIO51（WAKEUP），A0 = GPIO14（默认拉低 → 地址 0x48），需四点标定 |
 | 触摸（电容） | **GT911**，I²C1，INT = GPIO51，RST = GPIO14，自带绝对坐标、无需标定 |
@@ -95,39 +106,35 @@ J101 同一组引脚既能走 TTL 也能走 RS232，单板只贴一条支路，�
 
 ```
 Air8801/
-├── project/
-│   └── factory/                # 出厂整机工程，Luatools 直接选这个目录
-│       ├── README.md
-│       ├── main.lua            # 唯一入口：设 PROJECT（K8801 型号，含屏型与电平），串联 5 阶段初始化
-│       ├── fruit.hzv           # 视频 small 档（336×224 / 105 帧 / 1.17 MiB，4/5 寸屏用）
-│       ├── fruit_hd.hzv        # 视频 hd 档（828×552 / 68 帧 / 2.04 MiB，7 寸以上屏用）
-│       ├── app/
-│       │   ├── app_main.lua            # 业务层总装：按顺序 require 设置项 / 文件管理
-│       │   ├── debug/air8801_debug.lua # 调试口指令（hzadb CUSTOM 0x40：PING / PANEL / TP_CAL）
-│       │   ├── factory/air8801_factory.lua # 功能测试流程：分步下发、结果汇总、写日志
-│       │   ├── common/status_provider_app.lua # 状态栏时间源
-│       │   ├── file_manager/file_manager_app.lua # 文件管理业务层
-│       │   └── settings/               # 设置项业务层（关于/显示/存储/内存/时间）
-│       ├── config/air8801_config.lua   # 屏幕 profile（分辨率/时序/字号）+ 触摸 + 板级引脚（唯一硬件数据源）
-│       ├── core/platform_loader.lua    # PROJECT → parse_model() → air8801_config.load + 板级输出上电
-│       ├── drv/
-│       │   ├── lcd/
-│       │   │   ├── lcd_common.lua      # LCD/TP 驱动加载 + AirUI 分段初始化 + 密度缩放
-│       │   │   └── lcd_display_rgb.lua # RGB 屏驱动（display.init 分配 FB）
-│       │   ├── tp/air8801_touch.lua    # NS2009 / GT911 统一入口 + 电阻标定存档
-│       │   └── periph/air8801_board.lua# 背光 PWM3 / 蜂鸣器 / 板级输出（RS232_EN、SD_EN）
-│       ├── shared/                     # exwin / hzadb / factory_hzadb / sys 共享库
-│       ├── ui/                         # 界面层：boot_ui / idle_win / 功能测试页 / 设置页 / 视频页
-│       └── res/                        # 图片资源（桌面图标、logo）
-└── tools/                      # 开发工具，**不在烧录目录里**
-    ├── hzv_mini.py             # 生成 project/factory/ 下的 fruit.hzv 与 fruit_hd.hzv
-    ├── fruit_full.hzv          # 原始片 480×320 / 1.91 MiB，仅作压缩输入
-    └── serial_echo.py          # 串口回传上位机：收到即回发，配合 TTL/RS232 串口测试
+└── project/
+    └── factory/                # 出厂整机工程（本目录整体作为烧录脚本区）
+        ├── README.md
+        ├── main.lua            # 唯一入口：设 PROJECT（K8801 型号，含屏型与电平），串联 5 阶段初始化
+        ├── fruit.hzv           # 视频 small 档（336×224 / 105 帧 / 1.17 MiB，4/5 寸屏用）
+        ├── fruit_hd.hzv        # 视频 hd 档（828×552 / 68 帧 / 2.04 MiB，7 寸以上屏用）
+        ├── app/
+        │   ├── app_main.lua            # 业务层总装：按顺序 require 设置项 / 文件管理
+        │   ├── debug/air8801_debug.lua # 调试口指令（hzadb CUSTOM 0x40：PING / PANEL / TP_CAL）
+        │   ├── factory/air8801_factory.lua # 功能测试流程：分步下发、结果汇总、写日志
+        │   ├── common/status_provider_app.lua # 状态栏时间源
+        │   ├── file_manager/file_manager_app.lua # 文件管理业务层
+        │   └── settings/               # 设置项业务层（关于/显示/存储/内存/时间）
+        ├── config/air8801_config.lua   # 屏幕 profile（分辨率/时序/字号）+ 触摸 + 板级引脚（唯一硬件数据源）
+        ├── core/platform_loader.lua    # PROJECT → parse_model() → air8801_config.load + 板级输出上电
+        ├── drv/
+        │   ├── lcd/
+        │   │   ├── lcd_common.lua      # LCD/TP 驱动加载 + AirUI 分段初始化 + 密度缩放
+        │   │   └── lcd_display_rgb.lua # RGB 屏驱动（display.init 分配 FB）
+        │   ├── tp/air8801_touch.lua    # NS2009 / GT911 统一入口 + 电阻标定存档
+        │   └── periph/air8801_board.lua# 背光 PWM3 / 蜂鸣器 / 板级输出（RS232_EN、SD_EN）
+        ├── shared/                     # exwin / hzadb / factory_hzadb / sys 共享库
+        ├── ui/                         # 界面层：boot_ui / idle_win / 功能测试页 / 设置页 / 视频页
+        └── res/                        # 图片资源（桌面图标、logo）
 ```
 
-> **`tools/` 必须在 `factory/` 外面。** Luatools 按「所选目录」整体打包，不读 INI 清单。
-> 把 `tools/` 放进 `factory/` 会把 1.91 MiB 的原始片一起编进脚本区，
-> 4 MiB 分区立刻报「文件总数据量超过固件脚本区空间」。当前烧录目录合计 3.7 MiB。
+> 工程只保留烧录所需内容：`factory/` 一个目录 + 两份现成的 `fruit*.hzv`。
+> 视频生成脚本与原始片（`hzv_mini.py` / `fruit_full.hzv` / `serial_echo.py`）已从工程移除，
+> 仓库里的 `fruit.hzv` / `fruit_hd.hzv` 是成品，直接烧即可。
 
 ---
 
@@ -175,18 +182,20 @@ Air8801/
 
 ## 五、屏参配置
 
-| 屏参 profile | 分辨率 | 像素时钟 | 适用面板 |
-| --- | --- | --- | --- |
-| `1024x600` | 1024 × 600 | 51 MHz | 首板 QT-TPM169-7.0，按该 LCD 规格核对 |
-| `800x480` | 800 × 480 | 33 MHz | 0700A001 / HX8264 |
-| `480x272` | 480 × 272 | 15 MHz | 4.3 寸工装屏，按实装规格核对 |
-| `5in` | 800 × 480 | 50 MHz | 5 寸电容屏 |
-| `7in` | 1024 × 600 | 50 MHz | 7 寸电容屏 |
-| `9in` | 1024 × 600 | 50 MHz | 9 寸电容屏 |
-| `10in` | 1024 × 600 | 50 MHz | 10 寸电容屏 |
+| 屏参 profile | 分辨率 | 像素时钟 | 时序 | 适用面板 |
+| --- | --- | --- | --- | --- |
+| `1024x600` | 1024 × 600 | 51 MHz | `cap_timing` | 首板 QT-TPM169-7.0，按该 LCD 规格核对 |
+| `800x480` | 800 × 480 | 33 MHz | `cap_timing` | 7 寸 800×480 电阻/电容/裸屏通用，按实装规格核对 |
+| `480x272` | 480 × 272 | 15 MHz | `cap_timing` | 4.3 寸工装屏，按实装规格核对 |
+| `5in` | 800 × 480 | 50 MHz | `cap_timing` | 5 寸电容屏 |
+| `7in` | 1024 × 600 | 50 MHz | `cap_timing` | 7 寸电容屏 |
+| `9in` | 1024 × 600 | 50 MHz | `cap_timing` | 9 寸电容屏 |
+| `10in` | 1024 × 600 | 50 MHz | `cap_timing` | 10 寸电容屏 |
 
-四档电容配置共用时序 HBP/HSW/HFP = 140/20/160、VBP/VSW/VFP = 20/3/12，并按尺寸设置 UI 密度。
-具体面板的像素时钟、前后沿和采样边沿以实装规格为准。
+所有 profile 共用同一套 RGB 时序 HBP/HSW/HFP = 140/20/160、VBP/VSW/VFP = 20/3/12，
+只在 `pclk_hz`、`w/h`、`inches`、`font` 上区分。屏型（裸屏 / 电容 / 电阻）由 `PROJECT` 的
+`LCD|CTP|RTP` 段决定，与 profile 正交 —— 同一个 `800x480` 既能跑电阻屏也能跑电容屏。
+具体面板的像素时钟、前后沿和采样边沿以实装规格为准；实物屏参不同时只改该 profile 一行。
 
 ### Air8603 屏幕兼容性
 
@@ -210,7 +219,7 @@ ST7701S 方案也需要额外硬件连线。尺寸配置用于针位符合 J200�
 
 1. 根据屏厂提供的 LCD 针位表核对电源、背光极性、RGB 和控制脚，并确认排线间距、触点面及 Pin 1 方向。核对通过后断电接 J200。当前总成图提供 40 针外形和分辨率，完整针位和 RGB 时序待确认。
 2. 将独立触摸排线按上表转接到 TP1。触摸电极由板载 NS2009 驱动，TP1 信号脚无需外加 5 V。
-3. J101-1 接板上标注的 5–12 V 输入，J101-4 接 GND。USB2 Type-C 经 CH343K 连接电脑，用于下载和日志。LuaTools 载入 Air8801 的 CCM4211 厂测整包，选「底层和脚本」下载；脚本目录选本目录 `Air8801/project/factory/`（`tools/` 不要一起加）。只改脚本时添加 `main.lua`、`fruit.hzv` 与 `app/`、`config/`、`core/`、`drv/`、`shared/`、`ui/`、`res/`。
+3. J101-1 接板上标注的 5–12 V 输入，J101-4 接 GND。USB2 Type-C 经 CH343K 连接电脑，用于下载和日志。LuaTools 载入 Air8801 的 CCM4211 厂测整包，选「底层和脚本」下载；脚本目录选本目录 `Air8801/project/factory/`。只改脚本时添加 `main.lua`、`fruit.hzv` 与 `app/`、`config/`、`core/`、`drv/`、`shared/`、`ui/`、`res/`。
 4. 检查冷启动出图，依次按住并松开四个标定十字。保存后依次跑五色显示、两档背光和九点触摸，再重启确认标定恢复。图纸标注的背光亮度测试条件为 60 mA，K8801 V0 按原理图标称约 40 mA，首板按实际背光亮度验收。
 5. 出厂前核对 `PANEL?#` 的 `SOURCE=project`，且 `PROJECT` 与实际实装的屏、触摸一致。
 
@@ -232,8 +241,8 @@ ST7701S 方案也需要额外硬件连线。尺寸配置用于针位符合 J200�
 **串口项改成和电脑回传，不再需要短接 TX/RX 的工装**，一轮流程只有三步：
 
 1. 点「发 3 字节」，设备经 UART2（9600 8N1）发出 3 个字节 `A8K`；
-2. 在电脑上把这 3 个字节发回（串口助手手敲发送，或用 `../tools/serial_echo.py`
-   自动回显：`pip install pyserial` 后 `python serial_echo.py COM5`）；
+2. 在电脑上把这 3 个字节发回（任选一个串口助手，手敲发送 `A8K` 即可；想自动回显就写个循环读→写的脚本，
+   十几行 `pyserial` 代码，不值得放进工程）；
 3. 设备 10 s 内收到 `A8K` 即判通过。
 
 发出后界面只提示一次「已发 A8K，请在 10 s 内回传」，等待期间不再刷新；日志也只有两行
@@ -255,12 +264,16 @@ PROJECT = "K8801_232_CTP_7_1024x600_1"   -- 232 电平 + 电容触摸
 
 **B. 换分辨率 —— 只补 profile**：
 
-1. `config/air8801_config.lua` 的 `panels` 加一份 profile（`w/h/pclk_hz/inches/font`，
-   电容屏再加 `timing` 与 `touch = "capacitive"`）；
-2. `main.lua` 的 `PROJECT` 直接写新型号（如 `K8801_TTL_CTP_7_800x480_1`），
-   `parse_model()` 会自动把 `800x480` 转成 profile 键 `800x480`；
+1. `config/air8801_config.lua` 的 `panels` 加一份 profile（`w/h/pclk_hz/inches/font`；
+   需要独立时序再加 `timing`，不加则沿用 `cap_timing`；只做电容屏可加 `touch = "capacitive"` 把该 profile 锁死为电容）；
+2. `main.lua` 的 `PROJECT` 直接写新型号（如 `K8801_TTL_RTP_7_1280x800_1`），
+   `parse_model()` 会自动把 `1280x800` 转成 profile 键 `1280x800`；
 3. `main.lua` 头部「当前可选型号」表补一行；
 4. 上电看日志 `型号解析` / `面板就绪` 两行，确认 `panel` / `touch` / 电平与实装一致。
+
+> 800×480 就是把上面四步走完的结果：profile 已就位（`w=800 h=480 pclk_hz=33MHz inches=7 font=16`），
+> 型号 `K8801_TTL_RTP_7_800x480_1` 直接可用。界面侧不需要任何硬编码坐标 ——
+> 桌面左栏、设置页导航宽度、主题页角标位置全部按 `screen_w/screen_h` 与 `theme.dp()` 实时推导。
 
 > 型号语法不对、或分辨率在 `panels` 里没有 profile 时，`parse_model()` 返回 nil，
 > 回退出厂默认屏并打 warn —— 不会黑屏，但产线必须核对该 warn。
@@ -272,7 +285,7 @@ PROJECT = "K8801_232_CTP_7_1024x600_1"   -- 232 电平 + 电容触摸
 - 底包必须是 CCM4211 专用固件（`core/platform_loader.lua` 启动时校验 `hmeta.chip() == "CCM4211"`，否则打
   `Air8801 需要 CCM4211 底包` 并停在上电阶段）。
 - 烧录用 LuaTools 选「底层和脚本」下载整包，脚本目录选本目录；日常改脚本只添加 `main.lua`、`fruit.hzv` 与 `app/`、`config/`、`core/`、`drv/`、`shared/`、`ui/`、`res/`，不动底包。
-- `tools/` 是开发工具目录，整目录不参与烧录：`fruit_full.hzv`（1.91 MiB 原始片）和两个 Python 脚本都不要加进去。换片或改画质在 `Air8801/` 下跑 `python tools/hzv_mini.py`，一次生成 `fruit.hzv`（336×224，4/5 寸）与 `fruit_hd.hzv`（828×552，7 寸以上）两份；脚本末尾会打印「固件校验: PASS/FAIL」，FAIL 不要烧。
+- 工程里不含视频生成脚本（`hzv_mini.py` 与原始片已移除）：`fruit.hzv` / `fruit_hd.hzv` 都是现成成品，直接烧即可。
 - 两份视频按屏宽自动挑：`ui/video_win.lua` 的 `asset_names()` 在屏宽 ≥ 1024 时优先 `fruit_hd.hzv`，否则优先 `fruit.hzv`；两支互为兜底，只烧一支也能播。
 - 脚本区容量以 Luatools 下载结束那行 `脚本区总空间:4096KB,已使用xxxxKB` 为准（本机 Air1601_A10 底包实测 4096KB），当前工程连同两份视频约 3.6 MiB。
 
@@ -292,9 +305,13 @@ PROJECT = "K8801_232_CTP_7_1024x600_1"   -- 232 电平 + 电容触摸
 4. **屏不亮**：先看有没有 `板级输出初始化失败` / `RGB 初始化失败`；确认 CCM4211 底包（`Air8801 需要 CCM4211 底包` 说明刷错固件）、J200 接线与背光 PWM3。
 5. **触摸无响应**：电阻查 TP1 转接、NS2009 地址 0x48、PENIRQ=GPIO51；电容查 TP2 的 I²C 电平、上拉（47 kΩ）、GPIO14 复位时序。
 6. **触摸坐标错乱 / 上下颠倒**：电阻屏未完成四点标定（NS2009 芯片原点在左下），进「触摸 → 重新标定」；电容屏无此问题。
-7. **换分辨率后触摸整体偏移**：旧标定按 profile 分开存（`air8801_cal_<profile>`），换 profile 后需重标一次。
-8. **画面花屏 / 条纹**：按实装屏规格书核对 profile 里的 `pclk_hz` 与 HBP/HSW/HFP、VBP/VSW/VFP；电容四档共用同一套时序。
-9. **整包刷不进去 / 分区报错**：脚本或根文件系统超出底包分区，删资源或按底包分区重新打包后再烧。
+7. **换分辨率后触摸整体偏移**：旧标定按 profile 分开存（`air8801_cal_<profile>`），换 profile 后需重标一次
+   （例如 1024×600 换到 800×480，要重标成 `air8801_cal_800x480`，旧系数不会自动套用）。
+8. **画面花屏 / 条纹**：按实装屏规格书核对 profile 里的 `pclk_hz` 与 HBP/HSW/HFP、VBP/VSW/VFP；所有分辨率共用同一套时序，只有 `pclk_hz` 不同。
+9. **800×480 下视频演示画面偏小、四周留白多**：正常。`airui.videoplayer` 不支持缩放，素材必须等于控件尺寸，
+   `fruit.hzv` 是 336×224（为 4.3/5 寸准备），铺在 800×480 上只占中间一块。要让画面填满，需按视频区尺寸
+   （800×480 减去 48px 控制栏 = 800×432）重新压一份 HZV。生成脚本已随开发工具一起从工程移除，
+   这一步单独找原脚本做，产物直接替换 `fruit.hzv` 即可，注意脚本区容量上限。
 10. **串口回传项报「10s 未收到回传」**：先确认那 3 个字节 `A8K` 真的发回了（不是只在电脑屏幕上看设备发来的内容），
    再看 J101-2/3 是否与上位机 RX/TX 交叉接、是否共地；RS232 型号还要确认 U232 实贴、GPIO12 能拉高。
 11. **串口回传项报「收到 N 字节但不是 A8K」**：字节被改写，查上位机的波特率 / 校验位 / 停止位

@@ -28,6 +28,17 @@
   型号由 core/platform_loader.lua 的 parse_model() 解析，完整可选表见 main.lua 头部。
   裸屏（LCD）没有触摸芯片：touch_mode = "none"，boot_ui 跳过触摸初始化，
   标定项与触摸校准自动消失，其余测试项照常。
+
+  「屏型」与「分辨率」是两个正交维度：同一个 panels profile 既能配电阻屏也能配电容屏，
+  屏型段只决定是否初始化 GT911 / NS2009。所以 800×480 电阻屏 = K8801_TTL_RTP_7_800x480_1，
+  不需要为电阻屏单独建一份 profile。
+
+=== 分辨率 profile 的取舍 ===
+
+  所有 profile 共用同一套 RGB 前后沿（cap_timing），只在 w/h/pclk_hz/inches/font 上区分。
+  新增分辨率的代价只有一行 panels 配置；实物屏参不同（像素时钟、前后沿）时也只改那一行，
+  不要为此新增第二套时序表。电阻标定按 profile 名存档（air8801_cal_<panel>），
+  换分辨率必须重标，旧系数不会跨 profile 复用。
 ]]
 
 -- 四档电容屏共用的 RGB 时序（实装规格为准）。
@@ -49,7 +60,11 @@ local M = {
     network = {},
     panels = {
         -- K8801 当前只做 7 寸，三种分辨率都按 7 寸 RGB 屏给时序。
+        -- 不带 timing 的 profile（1024x600 / 800x480 / 1280x800 / 480x272）一律用上面
+        -- cap_timing，只改 pclk_hz；裸屏 / 电容 / 电阻三种屏型都能用（valid_pair 不拦）。
         ["1024x600"] = {w = 1024, h = 600, pclk_hz = 51000000, inches = 7, font = 20},
+        -- 7 寸 800×480 电阻屏（NS2009）：pclk 33 MHz + cap_timing，触摸标定按本 profile 存档。
+        -- 该屏与 1024x600 共用同一套前后沿，实物屏参若不同只改本行 pclk_hz / timing。
         ["800x480"] = {w = 800, h = 480, pclk_hz = 33000000, inches = 7, font = 16},
         ["1280x800"] = {w = 1280, h = 800, pclk_hz = 71000000, inches = 7, font = 24},
         -- 480×272：4.3 寸工装屏。型号尺寸段只接受整数，实物 4.3 寸统一按 4 记

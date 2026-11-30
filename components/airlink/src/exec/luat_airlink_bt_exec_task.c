@@ -280,21 +280,18 @@ static int drv_ble_connect(luat_drv_ble_msg_t *msg) {
 }
 
 static int drv_ble_read_value(luat_drv_ble_msg_t *msg) {
-    // 从数据中解析出参数, 重新组装
-    luat_ble_rw_req_t write = {0};
-    uint16_t sizeof_write = 0;
-    memcpy(&sizeof_write, msg->data, 2);
-    memcpy(&write, msg->data + 2, sizeof(luat_ble_rw_req_t));
-    LLOGD("ble read len %d", write.len);
-    uint8_t* value = NULL;
-    int ret = 0;
-    if (write.descriptor.uuid_type) {
-        ret = luat_ble_read_value(&write.service, &write.characteristic, &write.descriptor, &value, write.len);
-    }
-    else {
-        ret = luat_ble_read_value(&write.service, &write.characteristic, NULL, &value, write.len);
-    }
-    return ret;
+    luat_ble_rw_req_t req;
+    uint16_t req_size;
+    if (msg->len < sizeof(req_size)) return -1;
+    memcpy(&req_size, msg->data, sizeof(req_size));
+    if (req_size < sizeof(req) || req_size > msg->len - sizeof(req_size)) return -1;
+    memcpy(&req, msg->data + sizeof(req_size), sizeof(req));
+
+    // 输出参数必须在从机本地；Central 读取的数据通过 READ_VALUE 事件返回。
+    uint8_t *value = NULL;
+    uint16_t len = 0;
+    luat_ble_uuid_t *descriptor = req.descriptor.uuid_type ? &req.descriptor : NULL;
+    return luat_ble_read_value(&req.service, &req.characteristic, descriptor, &value, &len);
 }
 
 static int drv_ble_notify_enable(luat_drv_ble_msg_t *msg) {

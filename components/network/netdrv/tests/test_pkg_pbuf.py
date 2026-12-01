@@ -228,7 +228,13 @@ event = event[event.index('int luat_netdrv_has_pkg_cb('):]
 ch390 = (NET / 'src/luat_netdrv_ch390h_task.c').read_text(encoding='utf-8')
 ch390 = ch390[ch390.index('static err_t ch390h_send_pbuf('):ch390.index('static int check_vid_pid(')]
 napt = (NET / 'src/luat_netdrv_napt.c').read_text(encoding='utf-8')
-napt = napt[napt.index('int luat_netdrv_napt_pkg_input_pbuf('):napt.index('void luat_netdrv_napt_enable(')]
+start = napt.index('int luat_netdrv_napt_pkg_input_pbuf(')
+brace = napt.index('{', start)
+depth, end = 1, brace + 1
+while depth:
+    depth += (napt[end] == '{') - (napt[end] == '}')
+    end += 1
+napt = napt[start:end]
 with tempfile.TemporaryDirectory(dir=ROOT) as temp:
     path = Path(temp)
     for name, content in HEADERS.items():

@@ -12,7 +12,7 @@
       AUDIO_VOLUME_GET / AUDIO_VOLUME_SET(level) / AUDIO_PLAY_TEST
 订阅: DISPLAY_BRIGHTNESS_VALUE(level) / DISPLAY_BRIGHTNESS_CHANGED(level) /
       AUDIO_VOLUME_VALUE(level) / AUDIO_VOLUME_CHANGED(level)
-订阅: TEST_WIN_CLOSED        -- 三个测试页的 on_destroy 各发一次；本页收口断电
+订阅: TEST_WIN_CLOSED        -- 485、音频测试页退出后由本页收口断电
 
 页面按 UVC / RS485 / 串口 / 音频 四组展示实例，组内保持 config.peripherals 声明顺序。
 RS485 不管配了几路，列表里只出一行「RS485 测试」（见 MERGE_TITLE），几路全进同一个
@@ -20,10 +20,9 @@ RS485 不管配了几路，列表里只出一行「RS485 测试」（见 MERGE_T
 分组标题默认取 TYPE_TITLE，配置条目写了 title 时用条目自己的（摄像头是人脸识别模组
 的板子写 "摄像头"，避免「UVC 摄像头」分组配「人脸识别摄像头」行名打架）。
 
-行可点即测试：点行先给这一路（合并行是全部成员）上电开接口，再进测试页 —— UVC 行进
-预览页（预览/拍照/录像），RS485 行进收发测试页（发送 + 收发历史），音频行进录音播放
-测试页（录音/停止/播放），开窗事件见 TYPE_PAGE；没有测试页的 type 行不可点。
-行尾是外设开关（控制供电与接口打开）+ ">" 提示；退出测试页自动断电（TEST_WIN_CLOSED）。
+可点的行进入对应测试页。UVC 页提供预览、拍照和录像；RS485 与音频在开窗前打开接口，
+分别提供收发测试和录音播放测试。打开各页的事件见 TYPE_PAGE。
+行尾是外设开关（控制供电与接口打开）+ ">" 提示。摄像头预览页自行管理上电和断电。
 外设列表之后是「背光调节」「音量调节」两张硬件能力卡（滑块 + 试听按钮），按 backlight.pwm_ch
 与 hw.audio 自动门控，不进任何测试结果统计。
 
@@ -281,11 +280,14 @@ end
 
 --[[
 @function enter_test
-@summary 进测试页：先给这一路（合并行是全部成员）上电开接口，再开窗
-退出测试页由 TEST_WIN_CLOSED 统一断电
+@summary 摄像头页自行管理供电；其它测试页先打开接口，退出后由 TEST_WIN_CLOSED 断电
 @param table it 实例行
 ]]
 local function enter_test(it)
+    if it.type == "uvc" then
+        open_camera_lazy(it.members[1])
+        return
+    end
     for i = 1, #it.members do
         sys.publish("OTHER_FUNC_SET", it.members[i], true)
     end
@@ -295,8 +297,6 @@ local function enter_test(it)
         open_rs485_lazy(it.members[1])
     elseif it.type == "audio" then
         open_audio_page_only(it.members[1])
-    elseif it.type == "uvc" then
-        open_camera_lazy(it.members[1])
     else
         sys.publish(it.page, it.members[1])
     end
@@ -771,8 +771,7 @@ end
 --[[
 @function on_test_win_closed
 @summary 测试页销毁收口：把进测试页时打开的那几路逐个断电
-三个测试页（uvc_preview_win / rs485_test_win / audio_test_win）的 on_destroy
-各发一次 TEST_WIN_CLOSED；exwin.close 与系统返回最终都落到 on_destroy。
+485 与音频测试页的 on_destroy 各发一次 TEST_WIN_CLOSED。
 ]]
 local function on_test_win_closed()
     local a = g.active

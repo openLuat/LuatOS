@@ -80,7 +80,7 @@ local M = {
     sd = {id = 1, cs = 8, power = 74, hz = 10000000, mount = "/sd"},
     buzzer = {channel = 1, pin = 65, hz = 2700, duration_ms = 180},
     -- mode 由 K8801 型号里的电平段解析后写入：ttl（收发器不贴）/ rs232（实贴，GPIO12 供电）
-    serial = {id = 2, tx = 54, rx = 55, power = 12, baud = 9600, mode = "ttl"},
+    serial = {id = 2, tx = 54, rx = 55, power = 12, baud = 115200, mode = "ttl"},
 }
 
 -- PROJECT 未命中时的回退值（platform_loader 读这里）

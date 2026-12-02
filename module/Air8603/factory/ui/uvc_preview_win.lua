@@ -68,9 +68,8 @@ config.peripherals 的 uvc 条目带 face 子表即在页面多出「人脸识�
 6. 停数据流与销毁组件的顺序不可颠倒：先 excamera.close（前面留 CLOSE_GRACE 让在途帧
    回调跑完）再动 airui.camera 组件；反序会让固件解码线程往已释放的组件里画，
    触发非对齐访问死机。关窗时根控件先 set_hidden 立刻撤画面，销毁交回命令协程收尾。
-7. 离开页面一律发 UVC_CMD("quit") 进命令协程收尾，不在点击 / 销毁回调里同步收：
-   excamera.close 含 sys.wait，且桌面播放器获得焦点即起播，早于收尾会和
-   未关的相机抢内存。收尾命令带界面代数，上一代的 quit 不拆新页面，只补关它的数据流。
+7. 进出页面交回命令协程处理。协程等待时以状态保存启停请求，唤醒消息只负责通知。
+   按界面代数处理收尾。Air8603W1 退出时先关闭解码并等待 USB 断开，再释放预览资源。
 8. 起流到出画面要好几秒，大头在固件 USB/UVC 收流侧（C 源码不在本仓库）：实测
    「推流已启动 → _camera_decode_jpg_prepare」空 6.8 秒，且 1280×720 与 640×360
    一样慢，与数据量无关。Lua 侧只把「点击 → 推流已启动」压到最短，并打三条耗时
@@ -124,6 +123,7 @@ config.peripherals 的 uvc 条目带 face 子表即在页面多出「人脸识�
 
 local theme = require "ui_theme"
 local tick_time = require "tick_time"
+local periph_uvc = require "periph_uvc"
 
 --[[
 编译系统按 require "excamera" 的字面文本决定打包范围，故这里保持字面写法；
@@ -180,6 +180,7 @@ local FB_SHRINK = 0.7
 
 -- 停流前宽限：等一帧时间让在途帧回调跑完，避免读到 excamera.close 已释放的 zbuff
 local CLOSE_GRACE = 300
+local USB_DISCONNECT_TIMEOUT = 1500
 
 -- config.peripherals 条目里的首选分辨率（不写则用上面的默认档）
 local PREF_W, PREF_H = nil, nil
@@ -282,8 +283,10 @@ local widget_w, widget_h = 0, 0 -- 预览组件尺寸，取档时挑够盖住它
 local fit_mode = "contain"
 local rec_ms = 10000
 local busy = false              -- 拍照/录像互斥
-local cmd_running = false       -- 命令协程存活标志
 local cmd_started = false       -- 命令协程只启动一次，重复进页不产生第二个协程
+local pending_start = nil       -- 待启动的界面代数
+local pending_connection = nil  -- 协程等待期间到达的 USB 连接，档位可为 nil
+local usb_connected = false     -- 即使页面已隐藏，也跟踪底层断开事件
 local rec_timer = nil           -- 录像倒计时定时器
 local closing = false           -- excamera.close 是否在进行（开流前要等它收尾）
 local stream_open = false       -- excamera 数据流是否开着（重复进页时先把上代残留流关掉）
@@ -292,6 +295,7 @@ local ui_gen = 0                -- 界面代数：关窗的收尾只能动同代
 local stale_ui = nil            -- 停流期间来不及销毁的上代界面，交回命令协程销毁
 
 local periph_id = nil           -- config.peripherals 里的 UVC 实例 id
+local power_handle = nil        -- 由当前预览协程接管供电的外设
 local save_base = "/ram/photo/" -- 落盘目录（见 save_dir）
 local photo_path = "/ram/photo/uvc_photo.jpg"
 local video_path = "/ram/photo/uvc_video.mjpg"
@@ -747,16 +751,22 @@ end
 关数据流：先 excamera.close 停流并释放帧缓冲，等固件解码/显示任务收尾。
 组件的 stop / destroy 必须排在它后面（见 stop_widget），反序会让解码线程往
 已释放的组件里画，触发非对齐访问死机。]]
-local function close_stream()
+local function close_stream(require_disconnect)
     closing = true
     if excamera then
         sys.wait(CLOSE_GRACE)
+        if require_disconnect and usb_connected then
+            closing = false
+            return false
+        end
         pcall(excamera.close)
+        if require_disconnect then camera.on(camera.USB, "usb_raw", nil) end
         sys.wait(100)
     end
     stream_open = false
     widget_registered = false
     closing = false
+    return true
 end
 
 -- 停组件显示（保留最后一帧，不释放缓冲），只允许在数据流已关掉之后调用
@@ -875,15 +885,24 @@ end
 
 -- excamera 预览事件：新帧 / 连接 / 断开 / 异常（在 USB 事件上下文里回调，非协程）
 function preview_callback(event, ...)
+    if event == "connected" then
+        usb_connected = true
+    elseif event == "disconnected" then
+        usb_connected = false
+        sys.publish("UVC_USB_DISCONNECTED")
+    end
+    if quit_requested or pending_start or closing then return end
     if event == "frame" then
         local buff, len = ...
         on_frame(buff, len)
     elseif event == "connected" then
         local app_id = ...
-        -- 档位枚举是只读查询，可直接在回调里做；后续动作一律交回命令协程
+        -- 上电稳定期间命令协程可能正在 sys.wait，先保存事件，唤醒消息只负责通知
         local okm, mode = pcall(pick_uvc_mode, app_id)
-        sys.publish("UVC_CMD", "connected", okm and mode or nil)
+        pending_connection = { mode = okm and mode or nil }
+        sys.publish("UVC_CMD")
     elseif event == "disconnected" then
+        pending_connection = nil
         -- 走 stop_widget：它会把 widget_started 一起复位，重开流后 start_widget 才会真的再挂上
         stop_widget()
         widget_registered = false
@@ -1506,6 +1525,71 @@ local function flush_stale_ui()
     stale_ui = nil
 end
 
+local function release_preview()
+    local cfg = _G.project_config
+    local detach_first = power_handle and cfg
+        and cfg.name == "Engine_Air8603W1_10inch_1024x600_000_WiFi_V000"
+        and power_handle.params.en_pin == 58
+    if stream_open and detach_first then
+        -- 先停送新帧给 JPEG 解码任务，保留预览组件和帧缓冲至 USB 确认断开。
+        log.info("uvc_preview_win", "退出 UVC 预览，停止解码并等待 USB 断开")
+        camera.preview(camera.USB, false)
+        sys.wait(CLOSE_GRACE)
+    elseif stream_open then
+        close_stream()
+    end
+
+    pending_connection = nil
+    if power_handle then
+        power_handle:stop()
+        sys.publish("OTHER_FUNC_GET")
+    end
+    if stream_open and detach_first then
+        if usb_connected then sys.waitUntil("UVC_USB_DISCONNECTED", USB_DISCONNECT_TIMEOUT) end
+        if usb_connected or not close_stream(true) then
+            log.warn("uvc_preview_win", "USB 仍连接，暂缓释放摄像头帧缓冲")
+            return false
+        end
+    end
+    power_handle = nil
+    return true
+end
+
+local function start_preview(gen)
+    local released = release_preview()
+    if gen ~= ui_gen or quit_requested then return end
+    if not released then
+        update_status("上次预览仍在释放，请退出后重试", "err")
+        return
+    end
+    flush_stale_ui()
+
+    local handle = periph_id and periph_uvc.get(periph_id)
+    if periph_id and not handle then
+        update_status("摄像头供电驱动未就绪", "err")
+        return
+    end
+    if handle then handle:prepare_preview() end
+    if gen ~= ui_gen or quit_requested then return end
+
+    local ok, err = open_stream()
+    if gen ~= ui_gen or quit_requested then return end
+    if not ok then
+        update_status(tostring(err), "err")
+        return
+    end
+    -- excamera.preview 已装好 usb_raw 回调，这时上电才会触发可处理的 EV_CONNECT
+    if handle then
+        power_handle = handle
+        ok, err = handle:start()
+        sys.publish("OTHER_FUNC_GET")
+        if not ok then
+            release_preview()
+            if gen == ui_gen and not quit_requested then update_status(tostring(err), "err") end
+        end
+    end
+end
+
 -- 退出页面：释放数据流与供电（必须在协程里，close 含 sys.wait）
 local function do_teardown(gen)
     stop_rec_timer()
@@ -1515,42 +1599,45 @@ local function do_teardown(gen)
     rec_file = nil
     if f then pcall(f.close, f) end
     face_close()
-    close_stream()
-    stop_widget()
+    if not release_preview() then return end
     flush_stale_ui()
-    if periph_id then
-        sys.publish("OTHER_FUNC_SET", periph_id, false)
-    end
     -- 只有界面代数没变（期间没有重新进本页）才动控件，避免误删新页面的界面
-    if gen == ui_gen then destroy_ui() end
+    if gen == ui_gen then
+        stop_widget()
+        destroy_ui()
+    end
 end
 
 -- 请求收尾：收尾动作在 cmd_loop 的 quit 分支，跑完才算离开
 local function request_quit()
     if quit_requested then return end
     quit_requested = true
-    sys.publish("UVC_CMD", "quit", ui_gen)
+    pending_start = nil
+    sys.publish("UVC_CMD")
 end
 
 -- ==================== 命令协程 ====================
 
 local function cmd_loop()
-    cmd_running = true
-    while cmd_running do
-        -- 带超时等待：页面销毁后最多 1 秒内自行退出，避免残留协程被下次进页唤醒
-        local _, cmd, arg = sys.waitUntil("UVC_CMD", 1000)
-        if cmd_running and cmd then
-            if cmd == "start" then
-                wait_closing()          -- 上一轮停流收尾完，才动它的界面与数据流
-                if stream_open then     -- 上代收尾没跑到（quit 期间已重新进页），这里补关
-                    close_stream()
-                end
-                flush_stale_ui()
-                local ok, err = open_stream()
-                if not ok then update_status(tostring(err), "err") end
-            elseif cmd == "connected" then
-                on_connected(arg)
-            elseif cmd == "photo" then
+    while true do
+        if quit_requested then
+            local gen = ui_gen
+            do_teardown(gen)
+            if gen == ui_gen then
+                window_open = false
+                break
+            end
+        elseif pending_start then
+            local gen = pending_start
+            pending_start = nil
+            start_preview(gen)
+        elseif pending_connection then
+            local mode = pending_connection.mode
+            pending_connection = nil
+            on_connected(mode)
+        else
+            local _, cmd, arg = sys.waitUntil("UVC_CMD")
+            if cmd == "photo" then
                 do_photo()
             elseif cmd == "record" then
                 do_record()
@@ -1566,15 +1653,6 @@ local function cmd_loop()
                 do_face_clear()
             elseif cmd == "face_version" then
                 do_face_version()
-            elseif cmd == "quit" then
-                -- 期间若已重新进本页，界面代数变了，这条 quit 属于上一代，只补关它的数据流
-                if arg ~= ui_gen then
-                    if stream_open then close_stream() end
-                else
-                    do_teardown(arg)
-                    window_open = false
-                    cmd_running = false
-                end
             end
         end
     end
@@ -2050,27 +2128,15 @@ local function on_create()
 
     sys.subscribe("FACE_STATE_TEXT", on_face_state_text)
     build_ui()
-    -- 协程只启动一次：重复进页再起一个会把 UVC_CMD 广播给两个协程，动作被执行两遍
-    if not cmd_started then
+    update_status("等待摄像头连接...", "busy")
+    pending_start = ui_gen
+    -- 协程正忙时，下一轮循环仍能读到待启动的界面代数
+    if cmd_started then
+        sys.publish("UVC_CMD")
+    else
         cmd_started = true
         sys.taskInit(cmd_loop)
-    else
-        cmd_running = true
     end
-
-    -- 先给摄像头供电，再开数据流；供电与数据流解耦在 periph_uvc
-    if periph_id then
-        sys.publish("OTHER_FUNC_SET", periph_id, true)
-    end
-    -- 这里不再提前 pm.power(pm.USB, true)。
-    -- 枚举依赖的是"上电沿"：示例能出画面是因为 VBUS 在 excamera.preview 内部
-    -- usb.mode(0, usb.HOST) 之后才第一次打开，模组上电时主机侧已就绪。
-    -- 提前供电会让模组在 USB 还是非 Host 状态时就完成上电，之后 excamera 里
-    -- 再调一次 pm.power(pm.USB, true) 是幂等的（无新上电沿）=> 永不枚举
-    -- （实测：两次进页面 190s+ 0 条 USB 事件，GPIO73 断电重上电也救不回）。
-    -- 上电统一交给 excamera.preview 内的 usb.mode -> pm.power(pm.USB, true)。
-    sys.publish("UVC_CMD", "start")
-    update_status("等待摄像头连接...", "busy")
 end
 
 local function on_destroy()
@@ -2087,14 +2153,13 @@ local function on_destroy()
         pcall(main_container.set_hidden, main_container, true)
     end
     request_quit()
-    sys.publish("TEST_WIN_CLOSED")   -- 收口：功能测试页据此断开本页用的接口
 end
 
 local function on_get_focus() end
 local function on_lose_focus() end
 
 local function open_handler(id)
-    if id then periph_id = id end
+    periph_id = id
     -- 起流耗时从点击这一刻起算
     t_enter = tick_time.now()
     t_frame1, frame_cnt = 0, 0

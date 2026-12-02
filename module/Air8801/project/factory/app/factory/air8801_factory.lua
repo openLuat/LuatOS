@@ -89,7 +89,7 @@ local function buzzer_test()
     return ok, ok and "听到 D120 短音后点通过" or tostring(reason)
 end
 
---[[串口回传测试（电脑回环）：UART2（TX GPIO54 / RX GPIO55，9600 8N1）。
+--[[串口回传测试（电脑回环）：UART2（TX GPIO54 / RX GPIO55，115200 8N1）。
 
 一轮就三件事：设备先发 3 个字节 A8K → 人/上位机把这 3 个字节发回来 → 10 秒内收到一致的 3 字节即通过。
 不需要短接 TX/RX 的工装，也不需要上位机解析协议：串口助手手动发回、或自动回显脚本都行。
@@ -139,8 +139,8 @@ local function serial_echo_test()
             sys.wait(SERIAL_POLL_MS)
             waited = waited + SERIAL_POLL_MS
             if rx:find(SERIAL_PROBE, 1, true) then
-                return true, string.format("%s 已回传 %s（%d.%d s，9600 8N1）",
-                    m.label, SERIAL_PROBE, waited // 1000, (waited % 1000) // 100)
+                return true, string.format("%s 已回传 %s（%d.%d s，%d 8N1）",
+                    m.label, SERIAL_PROBE, waited // 1000, (waited % 1000) // 100, s.baud)
             end
         end
         got = #rx

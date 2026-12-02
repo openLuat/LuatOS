@@ -240,6 +240,40 @@ static void airui_keyboard_configure_cand_panel(lv_obj_t *cand_panel)
         (lv_buttonmatrix_ctrl_t)(LV_BUTTONMATRIX_CTRL_CLICK_TRIG | LV_BUTTONMATRIX_CTRL_NO_REPEAT));
 }
 
+
+// 同步候选框宽度
+static void airui_keyboard_sync_cand_panel_width(lv_obj_t *keyboard, airui_keyboard_data_t *data)
+{
+    if (keyboard == NULL || data == NULL || !lv_obj_is_valid(keyboard)) {
+        return;
+    }
+
+    lv_obj_t *cand_panel = airui_keyboard_get_valid_cand_panel(data);
+    if (cand_panel == NULL) {
+        return;
+    }
+
+    lv_obj_update_layout(keyboard);
+    int32_t width = lv_obj_get_width(keyboard);
+    if (width < 1) {
+        return;
+    }
+
+    lv_obj_set_width(cand_panel, width);
+    lv_obj_refr_size(cand_panel);
+    lv_obj_align_to(cand_panel, keyboard, LV_ALIGN_OUT_TOP_MID, 0, 0);
+}
+
+// 候选框大小变化事件回调
+static void airui_keyboard_cand_panel_size_event_cb(lv_event_t *e)
+{
+    if (e == NULL || lv_event_get_code(e) != LV_EVENT_SIZE_CHANGED) {
+        return;
+    }
+
+    airui_keyboard_sync_cand_panel_width(lv_event_get_target(e), (airui_keyboard_data_t *)lv_event_get_user_data(e));
+}
+
 static void airui_keyboard_ime_delete_event_cb(lv_event_t *e)
 {
     if (e == NULL || lv_event_get_code(e) != LV_EVENT_DELETE) {
@@ -1238,7 +1272,9 @@ lv_obj_t *airui_keyboard_create_from_config(void *L, int idx)
 
         airui_keyboard_apply_pinyin_mode(data, mode);
         airui_keyboard_session_sync_cand_panel(data);
+        airui_keyboard_sync_cand_panel_width(keyboard, data);
         lv_obj_add_event_cb(keyboard, airui_keyboard_overlay_refresh_event_cb, LV_EVENT_VALUE_CHANGED, data);
+        lv_obj_add_event_cb(keyboard, airui_keyboard_cand_panel_size_event_cb, LV_EVENT_SIZE_CHANGED, data);
 
     }
 #endif
@@ -1392,6 +1428,7 @@ static void airui_keyboard_update_pinyin_panel(lv_obj_t *keyboard, bool visible)
         return;
     }
     airui_keyboard_apply_pinyin_bg(data, cand_panel);
+    airui_keyboard_sync_cand_panel_width(keyboard, data);
     if (visible) {
         if (lv_obj_has_flag(cand_panel, LV_OBJ_FLAG_HIDDEN)) {
             lv_obj_clear_flag(cand_panel, LV_OBJ_FLAG_HIDDEN);

@@ -26,8 +26,8 @@ LVGL 的父对象透明度会乘到子对象上，父层归零会把整棵子树
 （airui 的 color_opacity 只写 bg_opa，不影响子对象，这是唯一安全的写法。）
 
 === 两种素材，按屏宽选 ===
-airui.videoplayer 不支持缩放，控件尺寸给错会被强行改回素材尺寸，所以素材按屏幕分两档，
-由 tools/hzv_mini.py 的 PRESETS 生成：
+airui.videoplayer 不支持缩放，控件尺寸给错会被强行改回素材尺寸，所以素材按屏幕分两档
+（生成脚本是开发期工具，已从工程移除，两份素材作为成品随工程一起发布）：
 
     预设    画面      帧数   体积      用在哪
     small   336×224   105    1.17 MiB  4.3 寸 480×272、5 寸 800×480
@@ -75,7 +75,7 @@ local DEF_VW, DEF_VH = 336, 224
 小于 1024 是 4.3 寸与 5 寸，用缩到视频区的 small 版。
 
 两支互为兜底 —— 只烧了其中一支也能播，不会因为文件名对不上就黑屏。
-两份素材由 tools/hzv_mini.py 生成（PRESETS 表），判据必须与那里保持一致。]]
+两份素材随工程发布（生成脚本已移除），尺寸即上表，换素材时保持同样的帧尺寸即可。]]
 local function asset_names()
     local sw = screen_w or 480
     if sw >= 1024 then
@@ -159,7 +159,7 @@ local function start_play(path)
     if vw > lw or vh > lh then
         log.warn("video_win", "素材超出视频区，将被裁剪",
             vw .. "×" .. vh, "视频区", lw .. "×" .. lh,
-            "建议用 hzv_mini.py --fit-to " .. lw .. "x" .. lh .. " 重新生成")
+            "需按 " .. lw .. "x" .. lh .. " 另压一份 HZV 素材")
     end
     local px = lx + math.max(0, (lw - vw) // 2)
     -- 高度放得进「标题行以下」就在那块干净区里居中，避免画面被标题和返回按钮压住；

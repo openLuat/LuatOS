@@ -444,7 +444,7 @@ static int l_camera_start(lua_State *L) {
 /**
 停止指定的camera
 @api camera.stop(id)
-@int camera id,例如0
+@int camera id,例如0，如果是usb摄像头，而且用usb.stream方式打开的，则填写@int app_id usb应用id
 @return boolean 成功返回true,否则返回false
 @usage
 camera.stop(0)
@@ -458,7 +458,7 @@ static int l_camera_stop(lua_State *L) {
 /**
 关闭指定的camera，释放相应的IO资源
 @api camera.close(id)
-@int camera id,例如0
+@int camera id,例如0，如果是usb摄像头，而且用usb.stream方式打开的，则填写@int app_id usb应用id
 @return boolean 成功返回true,否则返回false
 @usage
 camera.close(0)
@@ -771,7 +771,7 @@ static int l_camera_set_reset_pin(lua_State* L) {
 }
 
 /**
-camera输出/停止数据流
+camera输出数据流
 @api camera.stream(id, app_id, jump_frame_cnt, min_data_len, frame_callback_enable, scan_enable)
 @int camera id
 @int app_id 如果是usb摄像头，则输入usb应用id，其他留空

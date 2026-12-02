@@ -133,6 +133,20 @@ local function uvc_stop(self)
     return true
 end
 
+-- 开机或手动开关可能已经上电。先留出断电时间，再由预览页挂回调、重新上电。
+local function prepare_preview(self)
+    local pin = self.params.en_pin
+    if not pin then return end
+    if self.enabled then
+        uvc_stop(self)
+    elseif not pin_share.role(pin) then
+        pin_set(pin, 0)
+    else
+        return
+    end
+    wait_ms(400)
+end
+
 -- 读取状态
 local function uvc_status(self)
     if not self then return { enabled = false, info = "invalid" } end
@@ -157,6 +171,7 @@ local function make_handle(params)
     }
     h.start  = uvc_start
     h.stop   = uvc_stop
+    h.prepare_preview = prepare_preview
     h.status = uvc_status
     return h
 end

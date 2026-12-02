@@ -138,6 +138,44 @@ local function build_ui()
         local pd = math.max(theme.dp(6), math.floor(ch * 0.08))
         local fs_name = theme.fs("label")
         local fs_desc = theme.fs("micro")
+        local band = "当前使用"
+        --[[带宽必须留余量：text_width 是「ASCII 0.55 / 汉字 1.0 倍字号」的估算口径，
+        而 hzfont 的汉字实际步进等于字形位图宽，四个字按估算给的 60px 在 800×480 上
+        会折成「当前使 / 用」两行（实测）。+dp(10) 让它恒为单行。]]
+        local band_w = theme.text_width(band, fs_desc) + theme.dp(10)
+        local band_gap = theme.dp(8)
+        local band_h = fs_desc + theme.dp(4)
+
+        --[[「当前使用」角标落在哪一行，先算后画
+        卡片高度被夹在 dp(64)~dp(118)，800×480 上 ch 取到 118：预览 51 + 名称 21 + 描述 19
+        之后不足 3px，原先无条件贴卡底（y = ch - pd - fs_desc）就会压住描述行
+        （实测「琥珀强调」与「当前使用」叠成一团）。
+        卡底放得下才放卡底；放不下就右对齐到名称行，并让名称宽度先让开角标。]]
+        local function badge_at_bottom(desc_bottom)
+            return (ch - pd - band_h) >= desc_bottom + theme.dp(2)
+        end
+        local function draw_badge(x, y, w, align)
+            theme.label(card, {
+                x = x, y = y, w = w, h = band_h,
+                text = band, px_size = fs_desc, color = theme.C.primary, align = align,
+            })
+        end
+        -- 名称行右侧要留出的宽度（角标放名称行时才生效）
+        local function name_w(right_w, desc_bottom)
+            if on and not badge_at_bottom(desc_bottom) and right_w - band_w - band_gap >= theme.dp(24) then
+                return right_w - band_w - band_gap
+            end
+            return right_w
+        end
+        local function badge_on_name_row(x, y, right_w, desc_bottom)
+            if not on then return end
+            if badge_at_bottom(desc_bottom) then
+                draw_badge(x, ch - pd - band_h, right_w, airui.TEXT_ALIGN_RIGHT)
+                return
+            end
+            if right_w - band_w - band_gap < theme.dp(24) then return end
+            draw_badge(x + right_w - band_w, y, band_w, airui.TEXT_ALIGN_RIGHT)
+        end
 
         if cols == 1 then
             -- 窄屏：预览在左，文字在右（横向排，省高度）
@@ -146,48 +184,40 @@ local function build_ui()
             build_preview(card, pd, pd, pvw, pvh, sp)
             local tx = pd + pvw + pd
             local tw = cw - tx - pd
+            local ny = pd
+            local desc_y = pd + fs_name + theme.dp(4)
+            local desc_bottom = desc_y + band_h
             theme.label(card, {
-                x = tx, y = pd, w = tw, h = fs_name + theme.dp(4),
+                x = tx, y = ny, w = name_w(tw, desc_bottom), h = fs_name + theme.dp(4),
                 text = t.name or t.id, px_size = fs_name,
                 color = on and theme.C.primary_light or theme.C.t1,
                 align = airui.TEXT_ALIGN_LEFT,
             })
             theme.label(card, {
-                x = tx, y = pd + fs_name + theme.dp(4), w = tw, h = fs_desc + theme.dp(4),
+                x = tx, y = desc_y, w = tw, h = band_h,
                 text = t.desc or "", px_size = fs_desc, color = theme.C.t3,
                 align = airui.TEXT_ALIGN_LEFT,
             })
-            if on then
-                theme.label(card, {
-                    x = tx, y = ch - pd - fs_desc - theme.dp(4), w = tw, h = fs_desc + theme.dp(4),
-                    text = "当前使用", px_size = fs_desc, color = theme.C.primary,
-                    align = airui.TEXT_ALIGN_LEFT,
-                })
-            end
+            badge_on_name_row(tx, ny, tw, desc_bottom)
         else
             -- 宽屏：预览在上、文字在下（竖向排，预览更舒展）
             local pvh = math.floor(ch * 0.44)
             build_preview(card, pd, pd, cw - 2 * pd, pvh, sp)
             local ty = pd + pvh + math.max(theme.dp(4), math.floor(ch * 0.06))
+            local tw = cw - 2 * pd
+            local desc_bottom = ty + fs_name + theme.dp(4) + band_h
             theme.label(card, {
-                x = pd, y = ty, w = cw - 2 * pd, h = fs_name + theme.dp(4),
+                x = pd, y = ty, w = name_w(tw, desc_bottom), h = fs_name + theme.dp(4),
                 text = t.name or t.id, px_size = fs_name,
                 color = on and theme.C.primary_light or theme.C.t1,
                 align = airui.TEXT_ALIGN_LEFT,
             })
             theme.label(card, {
-                x = pd, y = ty + fs_name + theme.dp(4), w = cw - 2 * pd, h = fs_desc + theme.dp(4),
+                x = pd, y = ty + fs_name + theme.dp(4), w = tw, h = band_h,
                 text = t.desc or "", px_size = fs_desc, color = theme.C.t3,
                 align = airui.TEXT_ALIGN_LEFT,
             })
-            if on then
-                theme.label(card, {
-                    x = pd, y = ch - pd - fs_desc - theme.dp(4), w = cw - 2 * pd,
-                    h = fs_desc + theme.dp(4),
-                    text = "当前使用", px_size = fs_desc, color = theme.C.primary,
-                    align = airui.TEXT_ALIGN_RIGHT,
-                })
-            end
+            badge_on_name_row(pd, ty, tw, desc_bottom)
         end
     end
 

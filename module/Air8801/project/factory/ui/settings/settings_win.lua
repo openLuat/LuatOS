@@ -108,7 +108,25 @@ local function build_ui()
     local wide = sw >= 560
 
     if wide then
+        --[[导航栏宽度：比例值之外还要按最长标签反推一个下限。
+        800×480 下内容区只有约 696px，sw*0.26 得 180，而「设置当前时间」六字在
+        body 字号下的实际宽度约 114px，加上图标 46 与左右留白后就超过行宽，
+        theme.row 的 fit_text 会把标签截成「设…」。下限按 text_width 实算，
+        换字号 / 改文案都不会再退回截断。]]
         local nav_w = math.max(theme.dp(180), math.min(theme.dp(240), math.floor(sw * 0.26)))
+        local label_px = theme.fs("body")
+        local need = 0
+        for _, e in ipairs(entries) do
+            local tw = theme.text_width(e.label, label_px)
+            if tw > need then need = tw end
+        end
+        -- 按 theme.row 的实际排版反推：行宽 = nav_w - 2*pad + dp(4)，
+        -- 文字起点 = dp(8) + 图标 dp(28) + dp(10)，右侧再留 dp(12)
+        local row_chrome = theme.dp(8) + theme.dp(28) + theme.dp(10) + theme.dp(12)
+        local nav_min = need + row_chrome + 2 * pad - theme.dp(4)
+        if nav_w < nav_min then nav_w = nav_min end
+        if nav_w > sw - 2 * pad - theme.dp(120) then nav_w = sw - 2 * pad - theme.dp(120) end
+
         local row_h = math.max(theme.dp(42), math.floor((body_h - pad * 2) / math.max(1, #entries)))
         row_h = math.min(row_h, theme.dp(56))
         local nav = theme.card(main_container, {

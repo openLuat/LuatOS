@@ -11,6 +11,10 @@ static uint32_t snaplens[NW_ADAPTER_INDEX_LWIP_NETIF_QTY];
 static uint32_t sequence;
 static uint32_t dropped;
 
+__attribute__((weak)) uint32_t luat_netdrv_capture_counter_add(uint32_t *counter) {
+    return __sync_add_and_fetch(counter, 1);
+}
+
 static void put_u16(uint8_t *dest, uint16_t value) {
     dest[0] = (uint8_t)value;
     dest[1] = (uint8_t)(value >> 8);
@@ -32,12 +36,24 @@ uint32_t luat_netdrv_capture_dropped(void) {
     return __atomic_load_n(&dropped, __ATOMIC_RELAXED);
 }
 
+__attribute__((weak)) int luat_netdrv_capture_platform_config(int id, uint16_t snaplen) {
+    (void)id;
+    (void)snaplen;
+    return 0;
+}
+
 int luat_netdrv_capture_config(int id, uint16_t snaplen) {
     if (id <= NW_ADAPTER_INDEX_LWIP_NONE || id >= NW_ADAPTER_INDEX_LWIP_NETIF_QTY
         || snaplen > LUAT_NETDRV_CAPTURE_MAX_LEN) {
         return -1;
     }
+    uint32_t previous = __atomic_load_n(&snaplens[id], __ATOMIC_ACQUIRE);
     __atomic_store_n(&snaplens[id], snaplen, __ATOMIC_RELEASE);
+    int ret = luat_netdrv_capture_platform_config(id, snaplen);
+    if (ret) {
+        __atomic_store_n(&snaplens[id], previous, __ATOMIC_RELEASE);
+        return ret;
+    }
     return 0;
 }
 
@@ -99,23 +115,13 @@ static int packet_info(const struct pbuf *p, int ethernet, uint16_t *offset, uin
     return 0;
 }
 
-void luat_netdrv_capture_pbuf(int id, int tx, const struct pbuf *p, int ethernet) {
-    uint16_t limit = capture_limit(id);
-    if (!limit || !p) {
-        return;
-    }
-    uint16_t offset, original;
-    if (packet_info(p, ethernet, &offset, &original)) {
-        return;
-    }
-    uint32_t seq = __sync_add_and_fetch(&sequence, 1);
-    uint64_t tick = luat_mcu_tick64_ms();
-    uint16_t length = original < limit ? original : limit;
+static uint8_t *capture_record(int id, int tx, uint16_t original, uint16_t length, uint64_t tick) {
+    uint32_t seq = luat_netdrv_capture_counter_add(&sequence);
     uint16_t record_len = LUAT_NETDRV_CAPTURE_HEADER_LEN + length;
     uint8_t *data = luat_heap_malloc(record_len);
     if (!data) {
-        __sync_add_and_fetch(&dropped, 1);
-        return;
+        luat_netdrv_capture_counter_add(&dropped);
+        return NULL;
     }
     data[0] = 1;
     data[1] = (uint8_t)id;
@@ -125,10 +131,44 @@ void luat_netdrv_capture_pbuf(int id, int tx, const struct pbuf *p, int ethernet
     put_u64(data + 8, tick);
     put_u16(data + 16, original);
     put_u16(data + 18, length);
+    return data;
+}
+
+void luat_netdrv_capture_snapshot(int id, int tx, const uint8_t *packet, uint16_t captured,
+                                 uint16_t original, uint64_t tick_ms) {
+    uint16_t limit = capture_limit(id);
+    if (!limit || !packet || !captured || captured > original
+        || captured > LUAT_NETDRV_CAPTURE_MAX_LEN
+        || !((packet[0] >> 4 == 4 && original >= 20) || (packet[0] >> 4 == 6 && original >= 40))) {
+        return;
+    }
+    uint16_t length = captured < limit ? captured : limit;
+    uint8_t *data = capture_record(id, tx, original, length, tick_ms);
+    if (!data) return;
+    memcpy(data + LUAT_NETDRV_CAPTURE_HEADER_LEN, packet, length);
+    if (luat_netdrv_capture_log_write(data, LUAT_NETDRV_CAPTURE_HEADER_LEN + length) != 0) {
+        luat_netdrv_capture_counter_add(&dropped);
+    }
+    luat_heap_free(data);
+}
+
+void luat_netdrv_capture_pbuf(int id, int tx, const struct pbuf *p, int ethernet) {
+    uint16_t limit = capture_limit(id);
+    if (!limit || !p) {
+        return;
+    }
+    uint16_t offset, original;
+    if (packet_info(p, ethernet, &offset, &original)) {
+        return;
+    }
+    uint16_t length = original < limit ? original : limit;
+    uint16_t record_len = LUAT_NETDRV_CAPTURE_HEADER_LEN + length;
+    uint8_t *data = capture_record(id, tx, original, length, luat_mcu_tick64_ms());
+    if (!data) return;
     /* The platform copies the record into its existing log buffer before returning. */
     if (pbuf_copy_partial(p, data + LUAT_NETDRV_CAPTURE_HEADER_LEN, length, offset) != length
         || luat_netdrv_capture_log_write(data, record_len) != 0) {
-        __sync_add_and_fetch(&dropped, 1);
+        luat_netdrv_capture_counter_add(&dropped);
     }
     luat_heap_free(data);
 }

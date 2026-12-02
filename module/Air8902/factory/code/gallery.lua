@@ -159,7 +159,7 @@ sys.taskInit(function()
     assert(epd and epd.MODEL_JD7601, "需要 Air780EHM V2058 114")
     gpio.setup(PANEL_POWER, 0)
     cut_panel_power()
-    gpio.setup(WATCHDOG_PIN, 0, gpio.PULLUP)
+    gpio.setup(WATCHDOG_PIN, 0)
 
     local normal_boot = boot_mode ~= BOOT_FROM_SLEEP
     local powerkey_wake = not normal_boot and reason == WAKE_POWERKEY

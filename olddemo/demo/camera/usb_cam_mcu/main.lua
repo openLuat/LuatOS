@@ -3,8 +3,9 @@ VERSION = "1.0.0"
 
 log.style(1)
 
-gpio.setup(12, 1, gpio.PULLUP) -- 输出高，内部上拉可选 V001板子
-gpio.setup(58, 1, gpio.PULLUP) -- 输出高，内部上拉可选 V002板子
+gpio.setup(12, 1, gpio.PULLUP) -- 输出高，内部上拉可选 Air1601 EVB V001板子
+gpio.setup(58, 1, gpio.PULLUP) -- 输出高，内部上拉可选 Air1602 EVB V002板子
+gpio.setup(72, 1, gpio.PULLUP) -- 输出高，内部上拉可选 Air8601板子
 if lcd then
 	lcd.init("custom", {
 		port = lcd.RGB,
@@ -35,8 +36,10 @@ local sensor_w = 1280
 local sensor_h = 720
 local usb_app_id = nil
 -- 双缓冲接收图像数据
-local frame_buff0 = zbuff.create(sensor_w * sensor_h)
-local frame_buff1 = zbuff.create(sensor_w * sensor_h)
+-- local frame_buff0 = zbuff.create(sensor_w * sensor_h)
+-- local frame_buff1 = zbuff.create(sensor_w * sensor_h)
+local frame_buff0
+local frame_buff1
 -- 保存从串口发出的图像数据
 local send_buff = zbuff.create(sensor_w * sensor_h)
 local test_cnt = 0
@@ -100,8 +103,8 @@ local function  camera_cb(app_id, event, param)
 		]]
         camera.set_usb_config(usb_app_id, camera.CONF_UVC_RESOLUTION, frame_type, sensor_w, sensor_h)
         --camera.set_usb_config(usb_app_id, camera.CONF_UVC_RESOLUTION, 1, 5)
-        camera.cache(camera.USB, usb_app_id, frame_buff0, frame_buff1)
-		camera.stream(camera.USB, usb_app_id) -- 只输出视频流
+        -- camera.cache(camera.USB, usb_app_id, frame_buff0, frame_buff1)
+		-- camera.stream(camera.USB, usb_app_id) -- 只输出视频流
         --camera.stream(camera.USB, usb_app_id, nil, nil, true, true) -- 输出视频流同时扫码
 		--camera.stream(camera.USB, usb_app_id, nil, nil, false, true) -- 只扫码，不输出视频流
         --camera.stream(camera.USB, usb_app_id, nil, nil, false, true, camera.SCAN_FMT_QR) -- 只扫QR CODE码，不输出视频流
@@ -130,10 +133,29 @@ usb.on(0, usb_cb)
 --usb.debug(0, true)
 camera.preview(camera.USB, false)
 camera.on(camera.USB, "usb_raw", camera_cb)
-pm.power(pm.USB, false)		--确保USB外设是掉电状态
-usb.mode(0, usb.HOST)		--usb设置成主机模式
-pm.power(pm.USB, true)		--USB上电初始化开始工作
 
+sys.taskInit(function()
+    pm.power(pm.USB, false)		--确保USB外设是掉电状态
+    usb.mode(0, usb.HOST)		--usb设置成主机模式
+    pm.power(pm.USB, true)		--USB上电初始化开始工作
+    while not usb_app_id  do
+        sys.wait(1000)
+    end
+    -- 周期性打开和关闭摄像头
+    while true do
+        log.info("camera on")
+        frame_buff0 = zbuff.create(sensor_w * sensor_h)
+        frame_buff1 = zbuff.create(sensor_w * sensor_h)
+        camera.cache(camera.USB, usb_app_id, frame_buff0, frame_buff1)
+		camera.stream(camera.USB, usb_app_id) -- 只输出视频流
+        sys.wait(15000)
+        log.info("camera close")
+        camera.close(usb_app_id)
+        frame_buff0:free()
+        frame_buff1:free()
+        sys.wait(1000)
+    end
+end)
 -- 用户代码已结束---------------------------------------------
 -- 结尾总是这一句
 sys.run()

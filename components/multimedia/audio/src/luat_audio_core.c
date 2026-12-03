@@ -1246,7 +1246,7 @@ int luat_audio_driver_stop_if_idle(luat_audio_driver_ctrl_t *ctrl)
     } else {
         luat_audio_driver_stop(ctrl);
     }
-    luat_rtos_semaphore_release(_luat_audio.request_lock);
+    luat_mutex_unlock(_luat_audio.request_lock);
     return ret;
 }
 #endif
@@ -1343,16 +1343,17 @@ int luat_audio_request_start(luat_audio_request_block_t *request_block, uint8_t 
 		}
 	}
 	luat_mutex_unlock(_luat_audio.request_lock);
-	void *done_sem = NULL;
+	luat_rtos_semaphore_t done_sem = NULL;
 	if (is_sync) {
-		done_sem = luat_mutex_create();
+		luat_rtos_semaphore_create(&done_sem, 1);
 		request_block->done_sem = done_sem;
-		luat_mutex_lock(done_sem);
 	}
 	luat_rtos_event_send(_luat_audio.common_task_handle, LUAT_AUDIO_EV_REQUEST, 0, 0, 0, 0);
 	if (is_sync) {
-		luat_mutex_lock(done_sem);
-		luat_mutex_release(done_sem);
+		if (done_sem) {
+			luat_rtos_semaphore_take(done_sem, LUAT_WAIT_FOREVER);
+			luat_rtos_semaphore_delete(done_sem);
+		}
 		return request_block->is_error_stop ? -LUAT_ERROR_OPERATION_FAILED : LUAT_ERROR_NONE;
 	} else {
 		return LUAT_ERROR_NONE;
@@ -1365,25 +1366,29 @@ void luat_audio_request_cancel(luat_audio_request_block_t *request_block)
 		LLOGE("request block %x not init! %x-%u", request_block, request_block->cb, request_block->request_id);
 		return;
 	}
-	void *done_sem = luat_mutex_create();
+	luat_rtos_semaphore_t done_sem = NULL;
 	LLOGC(luat_audio_debug_flag, "request_id: %d cancel", request_block->request_id);
-	luat_mutex_lock(done_sem);
+	luat_rtos_semaphore_create(&done_sem, 1);
 	request_block->cancel_sem = done_sem;
 	luat_rtos_event_send(_luat_audio.common_task_handle, LUAT_AUDIO_EV_REQUEST_CANCEL, (uint32_t)request_block, 0, 0, 0);
-	luat_mutex_lock(done_sem);
-	luat_mutex_release(done_sem);
+	if (done_sem) {
+		luat_rtos_semaphore_take(done_sem, LUAT_WAIT_FOREVER);
+		luat_rtos_semaphore_delete(done_sem);
+	}
 	return;
 }
 
 void luat_audio_request_cancel_immediate(luat_audio_request_block_t *request_block)
 {
-	void *done_sem = luat_mutex_create();
-	luat_mutex_lock(done_sem);
+	luat_rtos_semaphore_t done_sem = NULL;
+	luat_rtos_semaphore_create(&done_sem, 1);
 	request_block->cancel_sem = done_sem;
 	request_block->is_stop_immediate = 1;
 	luat_rtos_event_send(_luat_audio.common_task_handle, LUAT_AUDIO_EV_REQUEST_CANCEL, (uint32_t)request_block, 0, 0, 0);
-	luat_mutex_lock(done_sem);
-	luat_mutex_release(done_sem);
+	if (done_sem) {
+		luat_rtos_semaphore_take(done_sem, LUAT_WAIT_FOREVER);
+		luat_rtos_semaphore_delete(done_sem);
+	}
 	LLOGC(luat_audio_debug_flag, "request_id: %d cancel", request_block->request_id);
 	return;
 }
@@ -1641,11 +1646,13 @@ int luat_audio_request_speech(luat_audio_request_block_t *request_block, luat_au
 
 static int _audio_extern_source_go(luat_audio_extern_source_t *source, uint8_t is_stop)
 {
-	void *done_sem = luat_mutex_create();
-	luat_mutex_lock(done_sem);
+	luat_rtos_semaphore_t done_sem = NULL;
+	luat_rtos_semaphore_create(&done_sem, 1);
 	luat_rtos_event_send(_luat_audio.common_task_handle, is_stop?LUAT_AUDIO_EV_EXTERN_SOURCE_STOP:LUAT_AUDIO_EV_EXTERN_SOURCE_START, (uint32_t)source, (uint32_t)done_sem, 0, 0);
-	luat_mutex_lock(done_sem);
-	luat_mutex_release(done_sem);
+	if (done_sem) {
+		luat_rtos_semaphore_take(done_sem, LUAT_WAIT_FOREVER);
+		luat_rtos_semaphore_delete(done_sem);
+	}
 	if (!is_stop) {
 		return source->is_error_stop ? -LUAT_ERROR_OPERATION_FAILED : LUAT_ERROR_NONE;
 	} else {
@@ -1755,8 +1762,8 @@ void luat_audio_base_init(void)
 #ifdef LUAT_BSP_PC
 	luat_rtos_semaphore_create(&_luat_audio.tts_or_extern_source_wait_sem, 0);
 #else
-	_luat_audio.tts_or_extern_source_wait_sem = luat_mutex_create();
-	luat_rtos_semaphore_take(_luat_audio.tts_or_extern_source_wait_sem, LUAT_WAIT_FOREVER);
+	/* init_count == 1 表示初始为空（0 反而初始可用），与字面相反 */
+	luat_rtos_semaphore_create((luat_rtos_semaphore_t *)&_luat_audio.tts_or_extern_source_wait_sem, 1);
 #endif
 	LUAT_INIT_LLIST_HEAD(&_luat_audio.request_block_list);
 #ifdef __LUATOS__

@@ -18,6 +18,8 @@
 #include "luat_log.h"
 
 static airui_label_data_t *airui_label_get_data(lv_obj_t *label);
+static void airui_label_apply_valign(lv_obj_t *label);
+static void airui_label_valign_event_cb(lv_event_t *e);
 
 /**
  * 从配置表创建 Label 组件
@@ -103,11 +105,24 @@ lv_obj_t *airui_label_create_from_config(void *L, int idx)
         lv_obj_delete(label);
         return NULL;
     }
+    memset(data, 0, sizeof(*data));
     airui_text_font_state_init(&data->font, 0);
     airui_text_font_read_config(&data->font, L, idx);
+    data->valign = AIRUI_TEXT_VALIGN_TOP;
+    data->pad_top_base = lv_obj_get_style_pad_top(label, LV_PART_MAIN);
     airui_component_meta_set_user_data(meta, data, luat_heap_free);
     airui_text_font_attach(label, &data->font);
     airui_text_font_apply_to_obj(label, &data->font);
+    lv_obj_add_event_cb(label, airui_label_valign_event_cb, LV_EVENT_SIZE_CHANGED, NULL);
+
+    int align_vertical = 0;
+    if (airui_marshal_integer_opt(L, idx, "align_vertical", &align_vertical)) {
+        if (align_vertical == (int)AIRUI_TEXT_VALIGN_TOP
+            || align_vertical == (int)AIRUI_TEXT_VALIGN_MIDDLE
+            || align_vertical == (int)AIRUI_TEXT_VALIGN_BOTTOM) {
+            airui_label_set_text_align_vertical(label, (airui_text_valign_t)align_vertical);
+        }
+    }
 
     int click_ref = airui_component_capture_callback(L, idx, "on_click");
     int long_press_ref = airui_component_capture_callback(L, idx, "on_long_press");
@@ -146,6 +161,7 @@ int airui_label_set_text(lv_obj_t *label, const char *text)
         return AIRUI_ERR_INVALID_PARAM;
     }
     lv_label_set_text(label, text != NULL ? text : "");
+    airui_label_apply_valign(label);
     return AIRUI_OK;
 }
 
@@ -199,6 +215,7 @@ int airui_label_set_font_size(lv_obj_t *label, int font_size)
     lv_obj_mark_layout_as_dirty(label);
     lv_obj_update_layout(label);
     lv_obj_invalidate(label);
+    airui_label_apply_valign(label);
     return AIRUI_OK;
 }
 
@@ -215,6 +232,99 @@ int airui_label_set_text_align(lv_obj_t *label, lv_text_align_t align)
 
     lv_obj_set_style_text_align(label, align, (lv_style_selector_t)LV_PART_MAIN | LV_STATE_DEFAULT);
     return AIRUI_OK;
+}
+
+/**
+ * 设置 Label 垂直对齐
+ * LVGL 的 text_align 只有水平方向，这里记下对齐方式后重算 pad_top
+ * @param label Label 对象指针
+ * @param align 垂直对齐，AIRUI_TEXT_VALIGN_TOP、MIDDLE 或 BOTTOM
+ * @return 0 成功，<0 失败
+ */
+int airui_label_set_text_align_vertical(lv_obj_t *label, airui_text_valign_t align)
+{
+    airui_label_data_t *data = airui_label_get_data(label);
+    if (data == NULL) {
+        return AIRUI_ERR_INVALID_PARAM;
+    }
+    if (align != AIRUI_TEXT_VALIGN_TOP
+        && align != AIRUI_TEXT_VALIGN_MIDDLE
+        && align != AIRUI_TEXT_VALIGN_BOTTOM) {
+        return AIRUI_ERR_INVALID_PARAM;
+    }
+
+    data->valign = align;
+    data->valign_busy = true;
+    lv_obj_update_layout(label);
+    data->valign_busy = false;
+    airui_label_apply_valign(label);
+    return AIRUI_OK;
+}
+
+/**
+ * 按当前垂直对齐重算顶部内边距
+ * 文字高度小于内容区时，居中加一半空隙，靠下加全部空隙；更高时保持顶部
+ * @param label Label 对象指针
+ */
+static void airui_label_apply_valign(lv_obj_t *label)
+{
+    airui_label_data_t *data = airui_label_get_data(label);
+    const lv_font_t *font;
+    const char *text;
+    lv_point_t text_size = {0, 0};
+    int32_t content_w = 0;
+    int32_t obj_h = 0;
+    int32_t border = 0;
+    int32_t pad_bottom = 0;
+    int32_t box_h = 0;
+    int32_t extra = 0;
+    int32_t pad = 0;
+    lv_style_selector_t selector = (lv_style_selector_t)LV_PART_MAIN | LV_STATE_DEFAULT;
+
+    if (data == NULL || data->valign_busy) {
+        return;
+    }
+
+    data->valign_busy = true;
+    pad = data->pad_top_base;
+    obj_h = lv_obj_get_height(label);
+    content_w = lv_obj_get_content_width(label);
+    font = lv_obj_get_style_text_font(label, LV_PART_MAIN);
+    text = lv_label_get_text(label);
+
+    if (data->valign != AIRUI_TEXT_VALIGN_TOP
+        && obj_h > 0 && content_w > 0 && font != NULL && text != NULL) {
+        lv_text_get_size(&text_size, text, font,
+            lv_obj_get_style_text_letter_space(label, LV_PART_MAIN),
+            lv_obj_get_style_text_line_space(label, LV_PART_MAIN),
+            content_w, LV_TEXT_FLAG_NONE);
+        border = lv_obj_get_style_border_width(label, LV_PART_MAIN);
+        pad_bottom = lv_obj_get_style_pad_bottom(label, LV_PART_MAIN);
+        box_h = obj_h - border * 2 - pad_bottom - data->pad_top_base;
+        extra = box_h - text_size.y;
+        if (extra < 0) {
+            extra = 0;
+        }
+        if (data->valign == AIRUI_TEXT_VALIGN_MIDDLE) {
+            pad += extra / 2;
+        } else if (data->valign == AIRUI_TEXT_VALIGN_BOTTOM) {
+            pad += extra;
+        }
+    }
+
+    if (lv_obj_get_style_pad_top(label, LV_PART_MAIN) != pad) {
+        lv_obj_set_style_pad_top(label, pad, selector);
+    }
+    data->valign_busy = false;
+}
+
+/**
+ * 标签尺寸变化时重算垂直对齐
+ * @param e LVGL 事件，目标对象为 Label
+ */
+static void airui_label_valign_event_cb(lv_event_t *e)
+{
+    airui_label_apply_valign(lv_event_get_target(e));
 }
 
 // 获取私有数据

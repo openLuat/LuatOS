@@ -34,6 +34,8 @@
  * @int config.font_size 字号，默认 14
  * @string config.font 字体类型，当前支持 "hzfont"，不传时使用默认字体
  * @string config.text 文本内容，可选
+ * @int config.align 水平对齐，支持 airui.TEXT_ALIGN_LEFT/CENTER/RIGHT，默认左对齐
+ * @int config.align_vertical 垂直对齐，支持 airui.TEXT_VALIGN_TOP/MIDDLE/BOTTOM，默认顶部
  * @string config.symbol 符号，可选
  * @function config.on_click 点击回调函数，可选
  * @function config.on_long_press 长按回调函数，按住>=400ms后在抬起时触发，可选
@@ -91,7 +93,7 @@ static int l_label_set_symbol(lua_State *L) {
     if (symbol == NULL) {
         return 0;
     }
-    lv_label_set_text(label, symbol);
+    airui_label_set_text(label, symbol);
     return 0;
 }
 
@@ -136,6 +138,22 @@ static int l_label_set_align(lua_State *L) {
         align = (lv_text_align_t)v;
     }
     airui_label_set_text_align(label, align);
+    return 0;
+}
+
+/**
+ * Label:set_align_vertical(align)
+ * @api label:set_align_vertical(align)
+ * @int align 垂直对齐，支持 airui.TEXT_VALIGN_TOP/MIDDLE/BOTTOM
+ */
+static int l_label_set_align_vertical(lua_State *L) {
+    lv_obj_t *label = airui_check_component(L, 1, AIRUI_LABEL_MT);
+    int v = (int)luaL_checkinteger(L, 2);
+    airui_text_valign_t align = AIRUI_TEXT_VALIGN_TOP;
+    if (v == (int)AIRUI_TEXT_VALIGN_TOP || v == (int)AIRUI_TEXT_VALIGN_MIDDLE || v == (int)AIRUI_TEXT_VALIGN_BOTTOM) {
+        align = (airui_text_valign_t)v;
+    }
+    airui_label_set_text_align_vertical(label, align);
     return 0;
 }
 
@@ -281,6 +299,7 @@ void airui_register_label_meta(lua_State *L) {
         {"set_color", l_label_set_color},
         {"set_font_size", l_label_set_font_size},
         {"set_align", l_label_set_align},
+        {"set_align_vertical", l_label_set_align_vertical},
         {"set_on_click", l_label_set_on_click},
         {"set_on_long_press", l_label_set_on_long_press},
         {"get_text", l_label_get_text},

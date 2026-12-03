@@ -213,10 +213,22 @@ typedef struct {
 } airui_msgbox_data_t;
 
 /**
+ * Label 文本垂直对齐。LVGL 的 text_align 只有水平方向。
+ */
+typedef enum {
+    AIRUI_TEXT_VALIGN_TOP = 0,
+    AIRUI_TEXT_VALIGN_MIDDLE,
+    AIRUI_TEXT_VALIGN_BOTTOM,
+} airui_text_valign_t;
+
+/**
  * Label 私有数据
  */
 typedef struct {
     airui_text_font_state_t font;
+    airui_text_valign_t valign;
+    int32_t pad_top_base;
+    bool valign_busy;
 } airui_label_data_t;
 
 /**
@@ -495,7 +507,8 @@ int airui_label_set_text(lv_obj_t *label, const char *text); //设置标签文�
 const char *airui_label_get_text(lv_obj_t *label); //获取标签文本
 int airui_label_set_text_color(lv_obj_t *label, lv_color_t color); //设置标签颜色
 int airui_label_set_font_size(lv_obj_t *label, int font_size); //设置标签字号
-int airui_label_set_text_align(lv_obj_t *label, lv_text_align_t align); //设置标签对齐
+int airui_label_set_text_align(lv_obj_t *label, lv_text_align_t align); //设置标签水平对齐
+int airui_label_set_text_align_vertical(lv_obj_t *label, airui_text_valign_t align); //设置标签垂直对齐
 
 /**
  * Dropdown 组件创建

@@ -32,6 +32,8 @@ typedef int (*luat_netdrv_ready_cb)(struct luat_netdrv* drv, void* userdata);
 typedef int (*luat_netdrv_dhcp_set)(struct luat_netdrv* drv, void* userdata, int enable);
 typedef int (*luat_netdrv_ctrl_cb)(struct luat_netdrv* drv, void* userdata, int cmd, void* param);
 typedef int (*luat_netdrv_debug_cb)(struct luat_netdrv* drv, void* userdata, int enable);
+typedef int (*luat_netdrv_get_mac_cb)(struct luat_netdrv* drv, void* userdata, uint8_t mac[6]);
+typedef int (*luat_netdrv_set_mac_cb)(struct luat_netdrv* drv, void* userdata, const uint8_t mac[6]);
 
 #define MACFMT "%02X%02X%02X%02X%02X%02X"
 #define MAC_ARG(x) ((uint8_t*)(x))[0],((uint8_t*)(x))[1],((uint8_t*)(x))[2],((uint8_t*)(x))[3],((uint8_t*)(x))[4],((uint8_t*)(x))[5]
@@ -180,6 +182,8 @@ typedef struct luat_netdrv {
     // 本结构体由各 netdrv 驱动与预编译库跨编译单元共同分配/访问(如 drv->debug、
     // drv->statics), 布局一旦随宏变化就会出现 ABI 不一致 -> 静默内存错乱.
     char ipv6_gw[46];               // 用户设置的IPv6网关, 仅用于回显(最长45字符+结束符)
+    luat_netdrv_get_mac_cb get_mac; // 驱动自定义MAC读取, 可为NULL
+    luat_netdrv_set_mac_cb set_mac; // 驱动自定义MAC写入(可持久化), 可为NULL
 }luat_netdrv_t;
 
 luat_netdrv_t* luat_netdrv_setup(luat_netdrv_conf_t *conf);

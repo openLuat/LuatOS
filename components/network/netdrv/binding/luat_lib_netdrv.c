@@ -408,14 +408,19 @@ static int l_netdrv_dhcp(lua_State *L) {
 /*
 设置或获取设备MAC
 @api netdrv.mac(id, new_mac, raw_string)
-@int 网络适配器编号, 例如 socket.LWIP_ETH
+@int 网络适配器编号, 例如 socket.LWIP_ETH, socket.LWIP_USB
 @string 新的MAC地址,可选, 必须是6个字节
-@boolean 是否返回6字节原始数据, 默认是否, 返回HEX字符串
-@return boolean 成功与否
+@boolean 读取时是否返回6字节原始数据, 默认false, 返回HEX字符串
+@return string 当前MAC(设置时返回旧MAC); id无效时返回全0
 @usage
 -- 获取MAC地址
 log.info("netdrv", "mac addr", netdrv.mac(socket.LWIP_ETH))
--- 暂不支持设置
+-- 获取6字节原始数据
+local mac = netdrv.mac(socket.LWIP_ETH, nil, true)
+-- 设置USB网卡MAC: 写NV local mac, peer mac由local派生
+-- 写入后需要重新枚举USB, 主机才能看到新MAC
+netdrv.mac(socket.LWIP_USB, string.fromHex("021122334455"))
+-- 注意: 设置失败(锁定/非法)不会返回nil, 仍返回旧MAC; 需要时请读回校验
 */
 static int l_netdrv_mac(lua_State *L) {
     int id = luaL_checkinteger(L, 1);

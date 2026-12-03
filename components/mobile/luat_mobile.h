@@ -56,37 +56,6 @@ int luat_mobile_get_sn(char* buff, size_t buf_len);
 int luat_mobile_set_sn(char* buff, uint8_t buf_len);
 
 /**
- * @brief 获取USB以太网卡(RNDIS/ECM)的MAC地址
- *
- * 该地址存放在NV(APNV_IMEISN_PART)的peer mac字段中。
- * 如果该字段从未写入过或CRC校验失败，则返回默认值 28:EC:06:18:00:82。
- *
- * @param mac[OUT] MAC地址，6字节
- * @return int =0成功，<0失败
- */
-int luat_mobile_get_usb_eth_mac(uint8_t mac[6]);
-
-/**
- * @brief 设置USB以太网卡(RNDIS/ECM)的MAC地址
- *
- * 写入NV(APNV_IMEISN_PART)的peer mac字段并保存。
- * 该字段被锁定时写入失败。
- * 写入后需要重新枚举USB(重新插拔USB，或pm.power(pm.USB, false/true))
- * 才会在主机侧生效。
- *
- * @param mac MAC地址，6字节
- * @return int =0成功，<0失败
- */
-int luat_mobile_set_usb_eth_mac(const uint8_t mac[6]);
-
-/**
- * @brief 清除USB以太网卡MAC地址的NV配置，恢复默认值
- *
- * @return int =0成功，<0失败
- */
-int luat_mobile_reset_usb_eth_mac(void);
-
-/**
  * @brief 获取MUID，并不一定存在
  * 
  * @param buff[OUT] MUID数据

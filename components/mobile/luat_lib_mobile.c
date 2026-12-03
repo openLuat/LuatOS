@@ -398,139 +398,12 @@ static int l_mobile_sn(lua_State* L) {
     //         LLOGI("SN write %d %s ret %d", index, wbuff, ret);
     //     }
     // }
-    if (ret > 0) {
+    if (ret > 0) {        
         //buff[63] = 0x00; // 确保能结束
         lua_pushlstring(L, buff, ret);
     }
     else
         lua_pushnil(L);
-    return 1;
-}
-
-/* 平台提供强符号实现; 未实现该能力的平台回退为失败 */
-LUAT_WEAK int luat_mobile_get_usb_eth_mac(uint8_t mac[6]) {
-    (void)mac;
-    return -1;
-}
-
-LUAT_WEAK int luat_mobile_set_usb_eth_mac(const uint8_t mac[6]) {
-    (void)mac;
-    return -1;
-}
-
-LUAT_WEAK int luat_mobile_reset_usb_eth_mac(void) {
-    return -1;
-}
-
-static int l_mobile_mac_str_to_bin(const char* str, size_t len, uint8_t mac[6]) {
-    uint8_t tmp[6] = {0};
-    uint8_t nibbles = 0;
-    size_t i;
-    for (i = 0; i < len; i++) {
-        char c = str[i];
-        uint8_t v;
-        if (c == ':' || c == '-' || c == ' ' || c == '.') {
-            continue;
-        }
-        if (c >= '0' && c <= '9') {
-            v = (uint8_t)(c - '0');
-        }
-        else if (c >= 'a' && c <= 'f') {
-            v = (uint8_t)(c - 'a' + 10);
-        }
-        else if (c >= 'A' && c <= 'F') {
-            v = (uint8_t)(c - 'A' + 10);
-        }
-        else {
-            return -1;
-        }
-        if (nibbles >= 12) {
-            return -1;
-        }
-        if ((nibbles & 1) == 0) {
-            tmp[nibbles >> 1] = (uint8_t)(v << 4);
-        }
-        else {
-            tmp[nibbles >> 1] |= v;
-        }
-        nibbles++;
-    }
-    if (nibbles != 12) {
-        return -1;
-    }
-    memcpy(mac, tmp, 6);
-    return 0;
-}
-
-/**
-获取USB以太网卡(RNDIS/ECM)的MAC地址
-@api mobile.getUsbEthMac(hexstr)
-@boolean 是否返回HEX字符串, 默认true; false时返回6字节原始数据
-@return string MAC地址, 读取失败返回nil
-@usage
--- 默认返回12位HEX字符串, 例如 "28EC06180082"
-log.info("usb mac", mobile.getUsbEthMac())
--- 返回6字节原始数据
-local raw = mobile.getUsbEthMac(false)
-log.info("usb mac", raw and raw:toHex())
- */
-static int l_mobile_get_usb_eth_mac(lua_State* L) {
-    static const char hex[] = "0123456789ABCDEF";
-    uint8_t mac[6] = {0};
-    char tmpbuff[13] = {0};
-    int i;
-    if (luat_mobile_get_usb_eth_mac(mac)) {
-        lua_pushnil(L);
-        return 1;
-    }
-    if (lua_isboolean(L, 1) && !lua_toboolean(L, 1)) {
-        lua_pushlstring(L, (const char*)mac, 6);
-        return 1;
-    }
-    for (i = 0; i < 6; i++) {
-        tmpbuff[i * 2] = hex[(mac[i] >> 4) & 0x0F];
-        tmpbuff[i * 2 + 1] = hex[mac[i] & 0x0F];
-    }
-    lua_pushstring(L, tmpbuff);
-    return 1;
-}
-
-/**
-设置USB以太网卡(RNDIS/ECM)的MAC地址, 保存到NV
-@api mobile.setUsbEthMac(mac)
-@string MAC地址, 6字节原始数据, 或12位HEX字符串(可带:/-分隔)
-@return boolean 成功返回true, 失败返回false
-@usage
-mobile.setUsbEthMac("28EC06180082")
-mobile.setUsbEthMac("28:EC:06:18:00:82")
-mobile.setUsbEthMac(string.fromHex("28EC06180082"))
--- 写入后重新枚举USB才会在主机侧生效, 例如:
-pm.power(pm.USB, false)
-pm.power(pm.USB, true)
- */
-static int l_mobile_set_usb_eth_mac(lua_State* L) {
-    uint8_t mac[6] = {0};
-    size_t len = 0;
-    const char* str = luaL_checklstring(L, 1, &len);
-    if (len == 6) {
-        memcpy(mac, str, 6);
-    }
-    else if (l_mobile_mac_str_to_bin(str, len, mac)) {
-        return luaL_error(L, "invalid mac address");
-    }
-    lua_pushboolean(L, luat_mobile_set_usb_eth_mac(mac) == 0);
-    return 1;
-}
-
-/**
-清除USB以太网卡(RNDIS/ECM)的MAC配置, 恢复默认MAC
-@api mobile.resetUsbEthMac()
-@return boolean 成功返回true, 失败返回false
-@usage
-mobile.resetUsbEthMac()
- */
-static int l_mobile_reset_usb_eth_mac(lua_State* L) {
-    lua_pushboolean(L, luat_mobile_reset_usb_eth_mac() == 0);
     return 1;
 }
 
@@ -1691,9 +1564,6 @@ static const rotable_Reg_t reg_mobile[] = {
     {"iccid",           ROREG_FUNC(l_mobile_iccid)},
 	{"number",          ROREG_FUNC(l_mobile_number)},
     {"muid",            ROREG_FUNC(l_mobile_muid)},
-    {"getUsbEthMac",    ROREG_FUNC(l_mobile_get_usb_eth_mac)},
-    {"setUsbEthMac",    ROREG_FUNC(l_mobile_set_usb_eth_mac)},
-    {"resetUsbEthMac",  ROREG_FUNC(l_mobile_reset_usb_eth_mac)},
 
     {"apn",             ROREG_FUNC(l_mobile_apn)},
 	{"ipv6",            ROREG_FUNC(l_mobile_ipv6)},

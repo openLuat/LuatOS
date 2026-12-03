@@ -221,12 +221,31 @@ int luat_netdrv_mac(int32_t id, const char* new, char* old) {
     if (id < 0 || id >= NW_ADAPTER_QTY) {
         return -1;
     }
-    if (drvs[id] == NULL || drvs[id]->netif == NULL) {
+    luat_netdrv_t* drv = drvs[id];
+    if (drv == NULL) {
         return -1;
     }
-    memcpy(old, drvs[id]->netif->hwaddr, 6);
+    if (old) {
+        if (drv->get_mac) {
+            if (drv->get_mac(drv, drv->userdata, (uint8_t*)old)) {
+                return -1;
+            }
+        }
+        else if (drv->netif) {
+            memcpy(old, drv->netif->hwaddr, 6);
+        }
+        else {
+            return -1;
+        }
+    }
     if (new) {
-        memcpy(drvs[id]->netif->hwaddr, new, 6);
+        if (drv->set_mac) {
+            return drv->set_mac(drv, drv->userdata, (const uint8_t*)new);
+        }
+        if (drv->netif == NULL) {
+            return -1;
+        }
+        memcpy(drv->netif->hwaddr, new, 6);
     }
     return 0;
 }

@@ -47,6 +47,19 @@
 >
 >注：在v2013以下固件使用mobile.config()的返回值有bug，无论是否开启成功，返回值均为false，需要烧录V2013及以上固件才能完整验证此功能。
 
+#### USB 网卡 MAC 配置
+
+USB 网卡（RNDIS/ECM）的 MAC 配置示例见 [`../usb_eth_mac/`](../usb_eth_mac/)：
+
+```lua
+-- 读模块侧 local mac
+log.info("usb local mac", netdrv.mac(socket.LWIP_USB))
+-- 写 local mac；PC 侧 peer 自动派生 (peer[5] ^= 0x01)
+netdrv.mac(socket.LWIP_USB, string.fromHex("021122334455")) -- peer -> 02:11:22:33:44:54
+```
+
+配置的是 local mac（NV 偏移 96），主机侧 peer mac 由 local 派生；修改后需要重新枚举 USB 才会生效。未配置过 local 时不动默认 MAC，默认 local `1C:EC:06:18:00:C1` 是恢复出厂 peer 的特例。
+
 #### 4、运行效果
 
 - **飞行模式进入成功**：日志打印 “进入飞行模式成功”

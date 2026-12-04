@@ -216,11 +216,11 @@ static inline void napt_ensure_gw_mac(luat_netdrv_t* gw)
     }
     struct eth_addr *eth_ret = NULL;
     const ip4_addr_t *ip_ret = NULL;
-    if (etharp_find_addr(gw->netif, &gw->netif->gw, &eth_ret, &ip_ret) >= 0 && eth_ret != NULL) {
+    if (etharp_find_addr(gw->netif, netif_ip4_gw(gw->netif), &eth_ret, &ip_ret) >= 0 && eth_ret != NULL) {
         memcpy(gw->gw_mac, eth_ret->addr, 6);
     }
     else {
-        etharp_request(gw->netif, &gw->netif->gw);
+        etharp_request(gw->netif, netif_ip4_gw(gw->netif));
     }
 }
 

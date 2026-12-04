@@ -94,7 +94,7 @@ __AIRLINK_CODE_IN_RAM__ int luat_airlink_on_data_accept(uint8_t *data, size_t le
     return res;
 }
 
-__AIRLINK_CODE_IN_RAM__ static int luat_airlink_task(void *param) {
+__AIRLINK_CODE_IN_RAM__ static void luat_airlink_task(void *param) {
     // LLOGD("处理线程启动");
     luat_event_t event = {0};
     luat_airlink_cmd_t* ptr = NULL;
@@ -151,7 +151,6 @@ __AIRLINK_CODE_IN_RAM__ static int luat_airlink_task(void *param) {
             luat_heap_opt_free(AIRLINK_MEM_TYPE, ptr);
         }
     }
-    return 0;
 }
 
 #ifdef LUAT_USE_AIRLINK_INSTANCE

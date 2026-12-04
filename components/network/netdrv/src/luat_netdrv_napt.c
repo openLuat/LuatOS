@@ -367,7 +367,7 @@ static void napt_enable_locked(int adapter_id) {
     if (adapter_id > 0) {
         luat_netdrv_t* gw = luat_netdrv_get(adapter_id);
         if (gw && gw->netif && (gw->netif->flags & NETIF_FLAG_ETHARP)) {
-            ip4_addr_t* gw_ip = &gw->netif->gw;
+            const ip4_addr_t* gw_ip = netif_ip4_gw(gw->netif);
             if (!ip4_addr_isany(gw_ip)) {
                 memset(gw->gw_mac, 0, sizeof(gw->gw_mac));
                 err_t err = etharp_request(gw->netif, gw_ip);

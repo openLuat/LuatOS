@@ -75,7 +75,7 @@ static err_t netif_output(struct netif *netif, struct pbuf *p) {
     return 0;
 }
 
-static err_t netif_ip4_output(struct netif *netif, struct pbuf *p, const ip_addr_t *ipaddr) {
+static err_t netif_ip4_output(struct netif *netif, struct pbuf *p, const ip4_addr_t *ipaddr) {
     LWIP_UNUSED_ARG(ipaddr);
     return netif_output(netif, p);
 }
@@ -95,7 +95,7 @@ void luat_netdrv_whale_boot(luat_netdrv_t* drv, void* userdata) {
         memset(netdrv->netif, 0, sizeof(struct netif));
     }
 
-    netif_add(netdrv->netif, IP4_ADDR_ANY, IP4_ADDR_ANY, IP4_ADDR_ANY, netdrv, luat_netif_init, luat_netdrv_netif_input_main);
+    netif_add(netdrv->netif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4, netdrv, luat_netif_init, luat_netdrv_netif_input_main);
 
     // 网卡设置成半可用状态
     if (netdrv->id == NW_ADAPTER_INDEX_LWIP_WIFI_STA || netdrv->id == NW_ADAPTER_INDEX_LWIP_WIFI_AP) {

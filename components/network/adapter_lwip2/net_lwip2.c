@@ -227,7 +227,7 @@ static int net_lwip2_next_data_cache(void *p, void *u)
 }
 
 
-static socket_data_t * net_lwip2_create_data_node(uint8_t socket_id, uint8_t *data, uint32_t len, luat_ip_addr_t *remote_ip, uint16_t remote_port)
+static socket_data_t * net_lwip2_create_data_node(uint8_t socket_id, uint8_t *data, uint32_t len, const luat_ip_addr_t *remote_ip, uint16_t remote_port)
 {
 	socket_data_t *p = (socket_data_t *)luat_heap_zalloc(sizeof(socket_data_t));
 	if (p)

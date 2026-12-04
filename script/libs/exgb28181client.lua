@@ -114,6 +114,8 @@ local function reset_state()
         from_tag   = nil,
         cseq       = 0,
         auth_tried = 0,
+        unregistering   = false,  -- 正在发 Expires:0 注销旧绑定
+        unregister_done = false,  -- 本次启动是否已完成注销尝试
         next_reg   = 0,
         next_ka    = 0,
         sessions   = {},   -- 点播会话，按 Call-ID 索引(支持多路并发)
@@ -419,9 +421,9 @@ UDP 上对端消亡既不给 CLOSED 也不给错误，只能靠"请求发出去�
 无害抖动也会让 net_send 失败，而重建链路会**清掉名下所有点播/音频会话**
 （见 `_teardown_for_reconnect`），代价不小。借用已有的 15 秒判据，语义一致、风险最小。
 ]]
-local function send_register(auth)
+local function send_register(auth, expires)
     local text = send_request("REGISTER", {
-        expires = g_opts.expires or 3600,
+        expires = expires or g_opts.expires or 3600,
         auth    = auth,
     })
     st.await_since = now_ms()
@@ -459,6 +461,15 @@ local send_notify
 
 local function handle_register_response(msg)
     if msg.code == 200 then
+        if st.unregistering then
+            -- Expires:0 的注销请求成功：旧绑定已清，立刻发正常注册
+            st.unregistering = false
+            st.unregister_done = true
+            st.auth_tried = 0
+            log_info("旧绑定已注销(Expires:0)")
+            send_register(nil)
+            return
+        end
         st.registered = true
         st.auth_tried = 0
         -- 注册成功 = 链路确实可用，退避清零（下次再断从 1s 起重来）
@@ -534,10 +545,19 @@ local function handle_register_response(msg)
         d.header_name = (msg.code == 407) and "Proxy-Authorization" or "Authorization"
         local auth = proto.build_auth_header(d)
         log_info("收到挑战, 带摘要重发")
-        send_register(auth)
+        send_register(auth, st.unregistering and 0 or nil)
         return
     end
 
+    if st.unregistering then
+        -- 注销旧绑定失败：不要卡住，继续发正常注册
+        log_warn("注销旧绑定失败", msg.code, msg.reason, "继续正常注册")
+        st.unregistering = false
+        st.unregister_done = true
+        st.auth_tried = 0
+        send_register(nil)
+        return
+    end
     log_error("REGISTER 被拒", msg.code, msg.reason)
     emit("register", "fail", { code = msg.code, reason = msg.reason })
 end
@@ -3342,7 +3362,12 @@ local function net_cb(netc, event, param)
         -- 新链路从这一刻起算"多久没听到对面"：不重置的话，重建后
         -- last_rx_at 还停在上一轮的旧时刻，会立刻被误判成失活
         st.last_rx_at = now_ms()
-        send_register(nil)
+        if g_opts.unregister_first and not st.unregister_done then
+            st.unregistering = true
+            send_register(nil, 0)
+        else
+            send_register(nil)
+        end
 
     elseif event == socket.EVENT then
         local rxbuf = zbuff.create(1500)

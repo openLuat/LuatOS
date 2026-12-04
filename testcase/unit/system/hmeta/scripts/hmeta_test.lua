@@ -57,10 +57,28 @@ local function judge_device()
     elseif device_name == "Air1602" then
         model_name = {"Air1602"}
         chip_name = "CCM4211"
+    elseif device_name == "F101S3" or device_name == "F101S4" then
+        -- F101 平台: rtos.bsp() 给的是 SoC 型号, hmeta.chip() 与之一致;
+        -- hmeta.model() 是模组名, 也就是板卡 air8609 / yuzukineko
+        model_name = {"air8609", "yuzukineko"}
+        chip_name = device_name
     else
         log.info("未知的设备名称")
     end
 
+end
+
+-- model_name 可能是单个名称, 也可能是同一平台的多个可接受名称
+local function model_matches(name)
+    if type(model_name) == "table" then
+        for _, candidate in ipairs(model_name) do
+            if name == candidate then
+                return true
+            end
+        end
+        return false
+    end
+    return name == model_name
 end
 
 function hmeta_test.test_model_demo()
@@ -69,50 +87,13 @@ function hmeta_test.test_model_demo()
     local hmeta_model = hmeta.model()
     log.info("hmeta_model名称", hmeta_model)
 
-    if device_name == "Air8000" then
-
-        local found = false
-        for _, name in ipairs(model_name) do
-            if hmeta_model == name then
-                found = true
-                break
-            end
-        end
-        assert(found == true, string.format("获取模组名称测试失败: 预期 %s, 实际 %s",
-            table.concat(model_name, " 或 "), hmeta_model))
-        log.info("hmeta_test", "获取模组名称测试通过")
-
-    elseif device_name == "Air8101" then
-
-        local found = false
-        for _, name in ipairs(model_name) do
-            if hmeta_model == name then
-                found = true
-                break
-            end
-        end
-        assert(found == true, string.format("获取模组名称测试失败: 预期 %s, 实际 %s",
-            table.concat(model_name, " 或 "), hmeta_model))
-        log.info("hmeta_test", "获取模组名称测试通过")
-
-    elseif device_name == "Air1601" or device_name == "Air1602" then
-
-        local found = false
-        for _, name in ipairs(model_name) do
-            if hmeta_model == name then
-                found = true
-                break
-            end
-        end
-        assert(found == true, string.format("获取模组名称测试失败: 预期 %s, 实际 %s",
-            table.concat(model_name, " 或 "), hmeta_model))
-        log.info("hmeta_test", "获取模组名称测试通过")
-
-    else
-        assert(hmeta_model == model_name,
-            string.format("获取模组名称测试失败: 预期 %s, 实际 %s", model_name, hmeta_model))
-        log.info("hmeta_test", "获取模组名称测试通过")
-    end
+    -- 新平台先补 judge_device(), 不认识就明确报错, 不靠 "预期 nil" 掩盖
+    assert(model_name ~= nil,
+        string.format("未识别的设备名称: %s, 请在 judge_device() 里补充分支", tostring(device_name)))
+    local expected = type(model_name) == "table" and table.concat(model_name, " 或 ") or tostring(model_name)
+    assert(model_matches(hmeta_model),
+        string.format("获取模组名称测试失败: 预期 %s, 实际 %s", expected, tostring(hmeta_model)))
+    log.info("hmeta_test", "获取模组名称测试通过")
 end
 
 function hmeta_test.test_hwver_demo()

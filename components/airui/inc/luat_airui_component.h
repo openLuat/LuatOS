@@ -44,6 +44,7 @@ typedef struct airui_component_ref airui_component_ref_t;
 #define AIRUI_QRCODE_MT "airui.qrcode"
 #define AIRUI_SPINNER_MT "airui.spinner"
 #define AIRUI_SHAPE_MT "airui.shape"
+#define AIRUI_CPU3D_MT "airui.cpu3d"
 #define AIRUI_CHECKBOX_MT "airui.checkbox"
 #define AIRUI_NES_MT "airui.nes"
 #define AIRUI_GBC_MT "airui.gbc"
@@ -76,7 +77,8 @@ typedef enum {
     AIRUI_COMPONENT_GBC,
     AIRUI_COMPONENT_CAMERA,
     AIRUI_COMPONENT_SLIDER,
-    AIRUI_COMPONENT_MAP
+    AIRUI_COMPONENT_MAP,
+    AIRUI_COMPONENT_CPU3D
 } airui_component_type_t;
 
 /** Video 格式 */
@@ -764,7 +766,7 @@ int airui_checkbox_set_on_change(lv_obj_t *cb, int callback_ref);
 int airui_checkbox_set_style(lv_obj_t *cb, void *L, int idx);
 
 /**
- * Shape缁勪欢
+ * Shape组件
  */
 lv_obj_t *airui_shape_create_from_config(void *L, int idx);
 int airui_shape_set_items(lv_obj_t *shape, void *L, int idx);
@@ -772,6 +774,14 @@ int airui_shape_add_item(lv_obj_t *shape, void *L, int idx);
 int airui_shape_clear(lv_obj_t *shape);
 int airui_shape_get_count(lv_obj_t *shape);
 int airui_shape_set_hidden(lv_obj_t *shape, bool hidden);
+
+#if defined(LUAT_USE_AIRUI_CPU3D) && LUAT_USE_AIRUI_CPU3D
+/** CPU3D 组件，CPU 三维模型显示 */
+lv_obj_t *airui_cpu3d_create_from_config(airui_ctx_t *ctx, void *L, int idx);
+void airui_cpu3d_set_rotation(lv_obj_t *obj, int32_t pitch, int32_t yaw);
+int airui_cpu3d_set_zoom(lv_obj_t *obj, int32_t zoom);
+void airui_cpu3d_set_wireframe(lv_obj_t *obj, bool enabled);
+#endif
 
 /**
  * NES 组件（NES 模拟器嵌入式播放）

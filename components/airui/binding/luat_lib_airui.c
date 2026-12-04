@@ -152,6 +152,10 @@ extern int airui_spinner_create(lua_State *L);
 extern void airui_register_shape_meta(lua_State *L);
 extern int airui_shape_create(lua_State *L);
 
+// CPU3D 模块声明
+extern void airui_register_cpu3d_meta(lua_State *L);
+extern int airui_cpu3d_create(lua_State *L);
+
 // Checkbox 模块声明
 extern void airui_register_checkbox_meta(lua_State *L);
 extern int airui_checkbox_create(lua_State *L);
@@ -225,6 +229,7 @@ static const rotable_Reg_t reg_airui[] = {
     {"qrcode", ROREG_FUNC(airui_qrcode_create)},
     {"spinner", ROREG_FUNC(airui_spinner_create)},
     {"shape", ROREG_FUNC(airui_shape_create)},
+    {"cpu3d", ROREG_FUNC(airui_cpu3d_create)},
     {"checkbox", ROREG_FUNC(airui_checkbox_create)},
     {"nes", ROREG_FUNC(airui_nes_create)},
     {"gbc", ROREG_FUNC(airui_gbc_create)},
@@ -327,6 +332,7 @@ LUAMOD_API int luaopen_airui(lua_State *L) {
     airui_register_qrcode_meta(L);
     airui_register_spinner_meta(L);
     airui_register_shape_meta(L);
+    airui_register_cpu3d_meta(L);
     airui_register_checkbox_meta(L);
     airui_register_nes_meta(L);
     airui_register_gbc_meta(L);

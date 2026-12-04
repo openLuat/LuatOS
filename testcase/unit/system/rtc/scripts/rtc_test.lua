@@ -649,11 +649,12 @@ function rtc_test.test_rtc_task1()
 
     if device_name == "Air8101" then
         wlan.connect("luatos1234", "12341234")
-    else
+    elseif mobile then
+        -- 蜂窝平台才有 mobile; 无网卡的平台(如 F101)直接跳过
         mobile.flymode(0, false)
         sys.waitUntil("NET_READY", 10000)
     end
-    log.info("rtc_test", "无网络测试结束，网络已就绪")
+    log.info("rtc_test", "无网络测试结束，网络已恢复")
 end
 
 return rtc_test

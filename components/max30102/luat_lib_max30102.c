@@ -61,7 +61,7 @@ static int l_max30102_init(lua_State *L){
 
 luat_rtos_task_handle max30102_task_handle = NULL;
 
-static int32_t l_max30102_callback(lua_State *L, void* ptr){
+static int l_max30102_callback(lua_State *L, void* ptr){
     rtos_msg_t* msg = (rtos_msg_t*)lua_topointer(L, -1);
     lua_pushboolean(L, 1);
     lua_pushinteger(L, msg->arg1);

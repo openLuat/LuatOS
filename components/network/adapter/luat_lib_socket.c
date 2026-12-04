@@ -106,7 +106,7 @@ static int l_socket_local_ip(lua_State *L)
 }
 
 
-static int32_t l_socket_callback(lua_State *L, void* ptr)
+static int l_socket_callback(lua_State *L, void* ptr)
 {
     rtos_msg_t* msg = (rtos_msg_t*)lua_topointer(L, -1);
     luat_socket_ctrl_t *l_ctrl =(luat_socket_ctrl_t *)msg->ptr;

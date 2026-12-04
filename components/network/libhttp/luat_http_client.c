@@ -189,13 +189,13 @@ static void http_teardown_tcpip_cb(void *ctx) {
 	http_teardown(ctx);
 }
 
-static int32_t l_http_teardown_msg_handler(lua_State *L, void* ptr) {
+static int l_http_teardown_msg_handler(lua_State *L, void* ptr) {
 	(void)L;
 	http_teardown(ptr);
 	return 0;
 }
 
-static int32_t l_http_timeout_msg_handler(lua_State *L, void* ptr);
+static int l_http_timeout_msg_handler(lua_State *L, void* ptr);
 
 /* 把命令投递到"网络事件派发线程"的队列, 保证在当前回调链收工后串行执行:
  * - lwip 板卡: 网络回调跑在 lwip 任务, 用 network_tcpip_callback 投到同一任务队列
@@ -846,7 +846,7 @@ static void http_idg_timeout_tcpip_cb(void *ctx) {
 	}
 }
 
-static int32_t l_http_timeout_msg_handler(lua_State *L, void* ptr) {
+static int l_http_timeout_msg_handler(lua_State *L, void* ptr) {
 	(void)L;
 	http_idg_timeout_tcpip_cb(ptr);
 	return 0;

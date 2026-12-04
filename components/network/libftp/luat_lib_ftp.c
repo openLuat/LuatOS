@@ -19,7 +19,7 @@
 
 static uint64_t ftp_idp = 0;
 
-static int32_t l_ftp_callback(lua_State *L, void* ptr){
+static int l_ftp_callback(lua_State *L, void* ptr){
     rtos_msg_t* msg = (rtos_msg_t*)lua_topointer(L, -1);
 	luat_ftp_ctrl_t *luat_ftp_ctrl = (luat_ftp_ctrl_t *)msg->ptr;
 	// LLOGD("l_ftp_callback arg1:%d arg2:%d idp:%lld",msg->arg1,msg->arg2,ftp_idp);

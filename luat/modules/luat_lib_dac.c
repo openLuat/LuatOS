@@ -112,7 +112,7 @@ static int l_dac_write(lua_State *L) {
     }
     if (lua_isinteger(L, 2)) {
         value = luaL_checkinteger(L, 2);
-        buff = &value;
+        buff = (uint8_t*)&value;
         len = 4;
         ret = luat_dac_out(ch, value);
     }

@@ -26,7 +26,7 @@ static int luat_mqtt_ws_send_packet(void* socket_info, const void* buf, unsigned
 
 #ifdef __LUATOS__
 #include "luat_msgbus.h"
-int32_t luatos_mqtt_callback(lua_State *L, void* ptr);
+int luatos_mqtt_callback(lua_State *L, void* ptr);
 #endif
 
 int l_luat_mqtt_msg_cb(luat_mqtt_ctrl_t * ptr, int arg1, int arg2) {

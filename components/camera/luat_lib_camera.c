@@ -1333,7 +1333,7 @@ LUAMOD_API int luaopen_camera( lua_State *L ) {
 }
 
 //------------------------------------------------------
-static int32_t l_camera_callback(lua_State *L, void* ptr) {
+static int l_camera_callback(lua_State *L, void* ptr) {
     rtos_msg_t *msg = (rtos_msg_t *)lua_topointer(L, -1);
     if (camera_idp) {
         if (msg->arg1 < 0) {

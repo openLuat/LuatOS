@@ -42,7 +42,7 @@ end)
 int http_close(luat_http_ctrl_t *http_ctrl);
 int http_set_url(luat_http_ctrl_t *http_ctrl, const char* url, const char* method);
 
-static int32_t l_http_msg_handler(lua_State *L, void* ptr);
+static int l_http_msg_handler(lua_State *L, void* ptr);
 static luat_http_msg_t *http_pending_head;
 static luat_http_msg_t *http_pending_tail;
 static luat_rtos_mutex_t http_pending_mutex;
@@ -451,7 +451,7 @@ LUAMOD_API int luaopen_http( lua_State *L ) {
 }
 
 //------------------------------------------------------
-int32_t l_http_msg_handler(lua_State *L, void* ptr){
+int l_http_msg_handler(lua_State *L, void* ptr){
 	char* temp;
 	char* header;
 	char* value;
@@ -603,7 +603,7 @@ int luat_http_client_onevent(luat_http_msg_t *msg) {
 }
 
 /* 终态交付失败兜底: 此时 ctrl 仍注册且未认领, 由本 handler 完成 cwait/解除引用并负责 close */
-static int32_t l_http_fail_msg_handler(lua_State *L, void* ptr){
+static int l_http_fail_msg_handler(lua_State *L, void* ptr){
 	uint32_t idg = (uint32_t)(uintptr_t)ptr;
 	rtos_msg_t* rtmsg = (rtos_msg_t*)lua_topointer(L, -1);
 	luat_http_ctrl_t* http_ctrl = luat_http_idg_get(idg);

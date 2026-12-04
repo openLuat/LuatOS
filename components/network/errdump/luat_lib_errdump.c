@@ -82,7 +82,7 @@ static luat_errdump_conf_t econf;
 
 static void luat_errdump_load(const char *path, Buffer_Struct *buffer);
 static void luat_errdump_clear(const char *path);
-static int32_t l_errdump_callback(lua_State *L, void* ptr);
+static int l_errdump_callback(lua_State *L, void* ptr);
 static LUAT_RT_RET_TYPE luat_errdump_timer_callback(LUAT_RT_CB_PARAM);
 static LUAT_RT_RET_TYPE luat_errdump_rx_timer_callback(LUAT_RT_CB_PARAM);
 static int luat_errdump_network_callback(void *data, void *param)
@@ -236,7 +236,7 @@ static void luat_errdump_make_data(lua_State *L)
     }
 }
 
-static int32_t l_errdump_callback(lua_State *L, void* ptr)
+static int l_errdump_callback(lua_State *L, void* ptr)
 {
 	(void)ptr;
 	uint8_t response[16];

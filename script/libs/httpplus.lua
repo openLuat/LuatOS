@@ -38,6 +38,8 @@
 -- 支持 fota升级
 
 -- 版本更新说明
+-- 版本号：202612040001
+-- 新增 on_headers，可在接收正文前检查响应头并结束下载。
 -- 版本号：202610091640
 -- 1、更新时间：2026-10-09 16:40
 -- 2、更新内容
@@ -406,6 +408,7 @@ local function resp_header(headers, name)
 end
 
 local function resp_parse(opts, data_len)
+    if opts.resp_done then return end
     -- 初始化resp
     if not opts.resp then
         -- 初始化headers
@@ -443,9 +446,8 @@ local function resp_parse(opts, data_len)
         local header_offset = zbuff_find(opts.header_buff, "\r\n\r\n")
         -- log.info("头部偏移量", header_offset)
         -- 如果未找到头部结束符, 那么判断是否超时, 如果超时, 则返回错误码
-        if opts.is_timeout and not header_offset then
-            log.warn(TAG, "HTTP请求超时且未检测到完整响应头部")
-            opts.resp_code = -198
+        if not header_offset then
+            -- 状态行和字段可能分包；头部完整前不要消耗 header_buff。
             return
         end
         -- 解析状态行，格式通常为"HTTP/1.1 200 OK\r\n"
@@ -521,12 +523,26 @@ local function resp_parse(opts, data_len)
         opts.header_parsed = true
         opts.header_buff = nil -- 释放内存
         opts.log(TAG, "HTTP头部解析完成")
+        if opts.on_headers then
+            local ok, decision = pcall(opts.on_headers, code, opts.resp.headers)
+            if not ok then
+                log.error(TAG, "on_headers", decision)
+                opts.resp_code = -199
+                decision = false
+            end
+            opts.read_body = decision
+            if opts.read_body == false then
+                opts.resp_done = true
+                sys.publish(opts.topic)
+                return
+            end
+        end
     else
         opts.log(TAG, "HTTP头部已解析，跳过解析步骤")
     end
 
-    -- 如果状态码不是200/206，就不处理body了
-    if not (opts.resp_code == 200 or opts.resp_code == 206) then
+    -- 默认只处理成功响应；流式下载可显式接收平台的错误正文。
+    if not (opts.resp_code == 200 or opts.resp_code == 206 or opts.read_body == true) then
         return
     end
 
@@ -959,6 +975,7 @@ local opts = {
     try_ipv6 = false, -- 可选,是否优先尝试ipv6地址,默认是false
     adapter = nil,    -- 可选,网络适配器编号, 默认是自动选
     timeout = 30,     -- 可选,读取服务器响应的超时时间,单位秒,默认30
+    on_headers = nil, -- 可选,function(code, headers)：false 提前结束，true 接收正文(含错误响应)，nil 按默认行为
     bodyfile = "xxx", -- 可选,直接把文件内容作为body上传, 优先级高于body参数
     upload_file_buff = zbuff.create(1024*64), -- 可选,上传时使用的缓冲区,默认会根据型号创建一个buff
     server_cert = nil, -- 可选,HTTPS服务器证书内容,PEM格式字符串
@@ -1101,7 +1118,7 @@ end
 httpplus.version()
 ]]
 function httpplus.version()
-    return "202610091640"
+    return "202612040001"
 end
 
 log.debug("httpplus", "version -> " .. httpplus.version())

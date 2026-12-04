@@ -25,6 +25,7 @@ VERSION：项目版本号，ascii string类型
 ]]
 PROJECT = "fota_wifi"
 VERSION = "001.999.000"
+PRODUCT_KEY = "" -- 填写合宙 IoT 平台上管理 Air8000S 固件的项目 key
 
 log.info("main", "project name is ", PROJECT, "version is ", VERSION)
 

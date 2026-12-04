@@ -1,278 +1,255 @@
 --[[
 @module exfotawifi
-@summary 用于Air8000/8000A/8000W型号模组自动升级WIFI
-@version 1.0.4
-@date    2026.5.18
-@author  拓毅恒
+@summary 通过合宙 IoT 平台升级 AirLink Wi-Fi 从机
+@version 1.0.6
+@date    2026.12.04
+@author  魏健强
 @usage
-注：使用时在创建的一个task处理函数中直接调用exfotawifi.request()即可开始执行WiFi升级任务
-升级完毕后最好取消调用，防止后期版本升级过高导致程序使用不稳定
-
--- 用法实例
 local exfotawifi = require("exfotawifi")
-
-local function fota_wifi_task()
-    -- ...此处省略很多代码
-
-    local result = exfotawifi.request()
-    if result then
-        log.info("exfotawifi", "升级任务执行成功")
-    else
-        log.info("exfotawifi", "升级任务执行失败")
-    end
-
-    -- ...此处省略很多代码
-end
-
--- 启动WiFi自动更新任务
-sys.taskInit(fota_wifi_task)
-
--- 版本更新说明
--- 版本号：202607021200
--- 1、更新时间：2026-07-02 12:00
--- 2、更新内容
---    新增exfotawifi.version()接口
---    支持exfotawifi库文件版本号管理功能，版本号的格式为：yyyymmddhhmm，表示yyyy年mm月dd日hh时mm分发布的版本
+exfotawifi.request(function(code, reason)
+    log.info("WiFi从机升级", code, reason)
+end, {project_key = PRODUCT_KEY, slave_name = "LuatOS_Air8000S"})
 ]]
 local exfotawifi = {}
-local is_request = false -- 标记是否正在执行request任务
-local fota_result = false -- 记录fota任务的执行结果
+local is_request = false
+local iot_url = "http://iot.openluat.com/api/site/firmware_upgrade"
 
--- 判断是否为空
-local function is_nil(s)
-    return s == nil or s == ""
-end
-
--- 判断json是否合法
-local function is_json(str)
-    local success, result = pcall(json.decode, str)
-    return success and type(result) == "table"
-end
-
--- 解析服务器响应的json数据
-local function parse_response(body)
-    if not body or body == "" then
-        log.error("exfotawifi", "返回的body为空")
-        return nil
+local function device_query(opts, version)
+    local key = opts.project_key or _G.PRODUCT_KEY
+    local name = opts.slave_name
+    local host = hmeta.model() or ""
+    if not name and host:match("^Air8000") then name = "LuatOS_Air8000S" end
+    local imei = opts.imei
+    if not imei then
+        if host:match("^Air8101") then
+            imei = wlan.getMac()
+        elseif mobile and mobile.imei then
+            imei = mobile.imei()
+        elseif mcu and mcu.unique_id then
+            imei = mcu.unique_id():toHex()
+        end
     end
+    if not key or key == "" or not name or name == "" or not imei or imei == "" then return nil end
 
-    local success, json_body = pcall(json.decode, body)
-    if success and type(json_body) == "table" then
-        log.info("exfotawifi", "解析服务器响应成功")
-        return json_body
-    else
-        log.error("exfotawifi", "解析服务器响应失败，body内容:", body)
-        return nil
-    end
-end
-
--- 判断是否需要升级，返回true或false
-local function need_fota(version, server_version)
-    local version_num = tonumber(version)
-    local server_version_num = tonumber(server_version)
-    if version_num < server_version_num then
-        return true
-    end
-    return false
-end
-
--- 下载升级文件，支持断点续传
-local function download_file(url)
-    local download_dir = "/http_download/"
-    local result, reason = io.mkdir(download_dir)
-    if not result then
-        log.error("download_file","io.mkdir error", reason)
-    end
-
-    local file_path = download_dir.."fotawifi.bin"
-    local downloaded_size = 0
-
-    -- 检查文件是否存在，获取已下载的大小
-    if io.exists(file_path) then
-        downloaded_size = io.fileSize(file_path)
-        log.info("exfotawifi", "检测到未完成的下载，已下载大小:", downloaded_size)
-    end
-
-    -- 设置请求头，支持断点续传
-    local headers = {}
-    if downloaded_size > 0 then
-        headers["Range"] = "bytes=" .. downloaded_size .. "-"
-    end
-
-    local code, headers, body = http.request("GET", url, headers, nil, nil).wait()
-    if code == 200 or code == 206 then
-        -- 开始写入文件
-        local file_mode = downloaded_size > 0 and "a+" or "w+"
-        local file = io.open(file_path, file_mode)
-        if file then
-            file:seek("end", downloaded_size)
-            file:write(body)
-            file:close()
-
-            -- 判断文件是否下载完整
-            local file_size = io.fileSize(file_path)
-            local content_length = tonumber(headers["content-length"] or headers["Content-Length"])
-            if file_size >= (content_length or file_size) then
-                log.info("exfotawifi", "下载升级文件成功,文件路径:", file_path)
-                return file_path
-            else
-                log.info("exfotawifi", "下载中...当前大小:", file_size, "目标大小:", content_length)
+    local mac = opts.slave_deviceid
+    if not mac then
+        if opts.id ~= nil then
+            local status = airlink.status and airlink.status(opts.id)
+            if status and status.sta_adapter and status.sta_adapter >= 0 and netdrv and netdrv.mac then
+                mac = netdrv.mac(status.sta_adapter)
             end
-        else
-            log.error("exfotawifi", "无法创建文件")
-            -- 删除不完整的文件
-            os.remove(file_path)
-        end
-    else
-        log.error("exfotawifi", "下载失败,状态码:", code)
-        -- 删除不完整的文件
-        if io.exists(file_path) then
-            os.remove(file_path)
+        elseif host:match("^Air8000") and wlan and wlan.getMac then
+            mac = wlan.getMac()
         end
     end
-    return nil
+    if mac == "000000000000" then mac = nil end
+    local encode = string.urlEncode
+    return string.format("?project_key=%s&imei=%s&firmware_name=%s&slave_fota=1&slave_name=%s&slave_core_version=V0000&slave_version=%d&slave_deviceid=%s",
+        encode(key), encode(imei), encode(opts.firmware_name or name), encode(name), version, encode(mac or ""))
 end
 
--- 执行升级操作
-local function fota_start(file_path)
-    -- 检查文件是否存在
-    if not io.exists(file_path) then
-        log.error("exfotawifi", "升级文件不存在")
-        return false
+local function platform_error(status, body)
+    if body ~= "" then
+        local parsed, message = pcall(json.decode, body)
+        if parsed and type(message) == "table" and message.code then
+            if tonumber(message.code) == 27 then return 4, "no_update" end
+            return 4, "platform_" .. tostring(message.code)
+        end
     end
-
-    -- 检查文件大小是否超过256K (256 * 1024 Bytes)
-    local file_size = io.fileSize(file_path)
-    if file_size < 256 * 1024 then
-        log.error("exfotawifi", "升级文件大小不足256K，文件大小:", file_size)
-        return false
-    end
-
-    -- 执行airlink.sfota操作
-    local result = airlink.sfota(file_path)
-    if result then
-        log.info("exfotawifi", "升级成功")
-        -- 释放文件占用的空间
-        -- 因为sfota是异步执行的，所以这里不能用os.remove()删除文件
-        file_path = nil
-        return true
-    else
-        log.error("exfotawifi", "升级失败")
-        os.remove(file_path)
-        return false
-    end
+    if status == -1 or status == -104 then return 1, "timeout" end
+    if not status or status < 0 then return 3, "download_failed" end
+    return 4, "http_" .. tostring(status)
 end
 
-
---[[
-配置参数说明:
-- config_url: 可选，自定义升级配置JSON文件的URL
-  默认为nil，使用自动判断的接口(update.json或update2.json)
-  可设置为 "http://wififota.openluat.com:8300/air8000/update_temp.json" 使用临时升级接口
-]]
-function exfotawifi.request(config_url)
-    -- 先检查网络状态，如果已就绪直接执行，否则等待IP_READY
-    local result = false
-    if socket.adapter() then
-        -- 网络已就绪，直接获取信息
-        log.info("exfotawifi", "网络已就绪，直接执行升级任务")
-        result = true
-    else
-        -- 网络未就绪，等待IP_READY消息
-        log.info("exfotawifi", "网络未就绪，等待IP_READY...")
-        result = sys.waitUntil("IP_READY", 30000)
+local function open_package(dir, total)
+    local path = dir .. "iot_wifi.bin"
+    local ok, blocks, used, block_size, kind = io.fsstat(dir)
+    -- /ram/ 未挂载时，VFS 可能返回根分区的统计值。
+    if not ok or (dir == "/ram/" and kind ~= "ram") then return nil, "storage_unavailable" end
+    if io.exists(path) then
+        if not os.remove(path) then return nil, "storage_unavailable" end
+        ok, blocks, used, block_size = io.fsstat(dir)
     end
-    
-    if result then
-        log.info("exfotawifi", "开始执行升级任务")
+    if not ok or block_size <= 0 then return nil, "storage_unavailable" end
+    local free = (blocks - used) * 1.0 * block_size
+    local reserve = 2 * block_size -- 文件系统元数据
+    if kind == "ram" then
+        -- RAM FS 的已用块只统计文件，网络和其他任务也占用系统堆。
+        local heap, allocated = rtos.meminfo("sys")
+        free = math.min(free, heap - allocated)
+        reserve = math.max(reserve, 32 * 1024)
+    end
+    if free - reserve < total then return nil, "insufficient_space" end
+    local file = io.open(path, "wb")
+    if not file then return nil, "storage_unavailable" end
+    -- 有些文件系统可以创建空文件，却不能写入数据。
+    local written = file:write("\0")
+    if not file:close() or not written or io.fileSize(path) ~= 1 then
+        os.remove(path)
+        return nil, "storage_write_failed"
+    end
+    file = io.open(path, "wb")
+    if not file then
+        os.remove(path)
+        return nil, "storage_unavailable"
+    end
+    log.info("exfotawifi", "暂存文件", path, "包大小", total, "可用字节", free)
+    return file, path
+end
 
-        if is_request then
-            log.warn("exfotawifi", "升级任务正在执行中，请勿重复调用")
+local function valid_package(path, name, size)
+    if name ~= "LuatOS_Air6208" then return size >= 256 * 1024 end
+    -- XT804 OTA 镜像由 64 字节头和应用数据组成，可能小于 BK 全量包。
+    if size <= 64 then return false end
+    local file = io.open(path, "rb")
+    if not file then return false end
+    local head = file:read(16)
+    file:close()
+    return head and #head == 16 and head:sub(1, 4) == "\x9F\xFF\xFF\xA0"
+        and string.unpack("<I4", head, 13) == size - 64
+end
+
+local function download_iot(opts, stage)
+    if not socket.adapter() and not sys.waitUntil("IP_READY", 30000) then return 1, "network_timeout" end
+    for attempt = 1, 30 do
+        if airlink.ready(opts.id) then break end
+        sys.wait(1000)
+    end
+    if not airlink.ready(opts.id) then return 5, "airlink_not_ready" end
+    local version = airlink.sver(opts.id)
+    if type(version) ~= "number" then return 5, "missing_slave_version" end
+    local query = device_query(opts, version)
+    if not query then return 5, "missing_device_info" end
+
+    local fields, firmware, failure = {}, false, nil
+    local received, reply = 0, ""
+    local request = {url = iot_url .. query, timeout = (opts.timeout or 180000) / 1000, is_big_file = true}
+    request.on_headers = function(status, headers)
+        for k, v in pairs(headers) do fields[k:lower()] = v end
+        local mime = (fields["content-type"] or ""):lower():match("^%s*([^;%s]+)")
+        firmware = status == 200 and mime == "application/octet-stream"
+        if not firmware then return true end
+        local total = tonumber(fields["content-length"])
+        if not total or total <= 0 or total ~= math.floor(total) then
+            failure = "incomplete_package"
             return false
         end
-
-        is_request = true
-        fota_result = false
-
-        -- 构建请求URL
-        local request_url
-        
-        -- 如果指定了自定义配置URL，则直接使用
-        if not is_nil(config_url) then
-            request_url = config_url
-            log.info("exfotawifi", "使用自定义升级配置URL:", request_url)
-        else
-            local url = "http://wififota.openluat.com:8300/air8000/update.json"
-            local imei = is_nil(mobile.imei()) and "未知imei" or mobile.imei()
-            local version = is_nil(airlink.sver()) and "未知版本" or airlink.sver()
-            local muid = is_nil(mobile.muid()) and "未知muid" or mobile.muid()
-            local hw = is_nil(hmeta.hwver()) and "未知硬件版本" or hmeta.hwver()
-            local coreversion = is_nil(rtos.version()) and "未知4G固件版本" or rtos.version()
-            local model = is_nil(hmeta.model()) and "未知4G设备型号" or hmeta.model()
-            -- 如果model以Air8000开头, 然后版本号大于等于V2020, 则使用update2.json接口
-            if string.sub(model, 1, 7) == "Air8000" and (tonumber(string.sub(coreversion, 2, 5)) or 0) >= 2020 then
-                url = "http://wififota.openluat.com:8300/air8000/update2.json"
+        io.mkdir("/http_download/")
+        for _, dir in ipairs({"/http_download/", "/ram/"}) do
+            local file, result = open_package(dir, total)
+            if file then
+                stage.file, stage.path, failure = file, result, nil
+                return true
             end
-
-            request_url = string.format("%s?imei=%s&version=%s&muid=%s&hw=%s&coreversion=%s&model=%s", url, imei, version, muid, hw, coreversion, model)
+            log.warn("exfotawifi", dir, result)
+            if result == "insufficient_space" or not failure then failure = result end
         end
-
-        log.info("exfotawifi", "正在请求升级信息, URL:", request_url)
-
-        -- 发送HTTP请求获取服务器响应
-        local code, headers, body = http.request("GET", request_url, {}, nil, {timeout = 30000}).wait()
-        if code == 200 then
-            log.info("exfotawifi", "获取服务器响应成功")
-            -- 打印返回的body内容
-            -- log.info("exfotawifi", "body:", body)
-            -- 解析服务器响应的json数据
-            local response = parse_response(body)
-            if response then
-                -- 获取服务器返回的版本号和下载链接
-                local server_version = response.version
-                local download_url = response.url
-
-                -- 获取本地版本号
-                local local_version = airlink.sver()
-
-                -- 判断是否需要升级
-                if need_fota(local_version, server_version) then
-                    log.info("exfotawifi", "需要升级, 本地版本:", local_version, "服务器版本:", server_version)
-                    -- 下载升级文件
-                    local file_path = download_file(download_url)
-                    if file_path then
-                        -- 开始升级
-                        fota_result = fota_start(file_path)
-                    end
-                else
-                    log.info("exfotawifi", "当前已是最新WIFI固件")
-                    fota_result = true
-                end
-            else
-                log.error("exfotawifi", "解析服务器响应失败")
-            end
-        else
-            log.error("exfotawifi", "获取服务器响应失败,状态码:", code)
-        end
-    else
-        log.error("当前正在升级WIFI&蓝牙固件，请插入可以上网的SIM卡并重新启动")
+        return false
     end
+    request.callback = function(total, count, data)
+        if not firmware then
+            reply = reply .. data:sub(1, 4096 - #reply)
+            return
+        end
+        if failure or count == 0 then return end
+        received = received + count
+        if total <= 0 or received > total then
+            failure = "incomplete_package"
+        elseif not stage.file:write(data) then
+            failure = "storage_write_failed"
+        end
+    end
+    local status = require("httpplus").request(request)
+    if stage.file then
+        if not stage.file:close() then failure = "storage_write_failed" end
+        stage.file = nil
+    end
+    if failure then return 3, failure end
+    if status ~= 200 or not firmware then return platform_error(status, reply) end
+    local size = stage.path and io.fileSize(stage.path)
+    if not size or size ~= received or size ~= tonumber(fields["content-length"])
+        or not valid_package(stage.path, opts.slave_name, size) then
+        return 3, "incomplete_package"
+    end
+    -- 平台在 OTA 文件名后追加时间戳；实例 SPI 升级需要目标版本。
+    local filename = fields["content-disposition"] or ""
+    local target_text = filename:match("_V(%d+)%.bin") or filename:match("_V(%d+)%.img")
+    local target = tonumber(target_text)
+    if target and target <= version then return 4, "no_update" end
+    if not airlink.sfota(stage.path, opts.id, target) then return 3, "sfota_rejected" end
+    return 0
+end
 
-    -- 释放请求标记
-    is_request = false
-    return fota_result
+local function run_request(callback, opts)
+    local instance = opts.id
+    local stage = {}
+    local ok, code, reason = pcall(download_iot, opts, stage)
+    if not ok or code ~= 0 then
+        if stage.file then stage.file:close() end
+        if stage.path then os.remove(stage.path) end
+        is_request = false
+        if not ok then
+            log.error("exfotawifi", code)
+            code, reason = 5, "request_error"
+        end
+        if callback then callback(code, reason) end
+        return reason == "no_update", reason
+    end
+    -- sfota 到订阅之间没有让出 Lua 执行权；底层完成消息由消息循环派发。
+    local timer
+    local function done(result, failure, id)
+        if instance ~= nil and id ~= instance then return end
+        sys.unsubscribe("AIRLINK_SFOTA_DONE", done)
+        os.remove(stage.path)
+        is_request = false
+        if timer then sys.timerStop(timer) end
+        if callback then callback(result and 0 or 3, failure) end
+    end
+    sys.subscribe("AIRLINK_SFOTA_DONE", done)
+    if callback then
+        timer = sys.timerStart(function()
+            -- 超时不代表底层已停止读文件；迟到的事件只清理，不重复回调。
+            timer = nil
+            local notify = callback
+            callback = nil
+            notify(1, "sfota_timeout")
+        end, 300000)
+    end
+    return true, "accepted"
 end
 
 --[[
-获取库版本信息
-@return string 年月日时分，例如： "202606300102"
-@usage
-exfotawifi.version()
+request()：在 task 中调用，使用 PRODUCT_KEY。返回 bool, reason；true 表示升级已受理或无更新。
+request(cb, opts)：异步请求 IoT 从机升级。需支持 AIRLINK_SFOTA_DONE 的底层。
+opts.project_key 默认 PRODUCT_KEY；opts.slave_name 为 LuatOS_型号（Air8000 主控默认 LuatOS_Air8000S）。
+opts.firmware_name 默认同 slave_name。可覆盖主控标识 imei、从机 STA MAC slave_deviceid、
+HTTP 超时 timeout（毫秒）；多实例主控用 id 指定目标 Wi-Fi 实例。
+cb(code, reason)：0=收到刷写成功事件，1=超时，3=下载或刷写失败，4=平台未下发固件
+（reason 为 no_update 表示无更新），5=参数、就绪状态或忙。刷写超时后需等底层结束或重启才能重试。
+下载依赖支持 on_headers 的 httpplus。两处暂存目录均无法使用时，错误码 3 的原因包括
+insufficient_space（空间不足）、storage_unavailable（目录不可用）或 storage_write_failed（写入失败）。
 ]]
+function exfotawifi.request(callback, opts)
+    if callback ~= nil and type(callback) ~= "function" then return false, "invalid_argument" end
+    if opts ~= nil and type(opts) ~= "table" then
+        if callback then callback(5, "invalid_argument") end
+        return false, "invalid_argument"
+    end
+    if is_request then
+        if callback then callback(5, "busy") end
+        return false, "busy"
+    end
+    is_request = true
+    if callback then
+        sys.taskInit(run_request, callback, opts or {})
+    else
+        return run_request(nil, opts or {})
+    end
+end
+
 function exfotawifi.version()
-    return "202607021200"
+    return "202612040001"
 end
 
 log.debug("exfotawifi", "version -> " .. exfotawifi.version())
-
 return exfotawifi

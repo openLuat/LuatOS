@@ -14,26 +14,18 @@
 
 local exfotawifi = require("exfotawifi")
 
-local function fota_wifi_task()
-    local result = exfotawifi.request()
-    if result then
-        log.info("exfotawifi", "升级任务执行成功")
-    else
-        log.info("exfotawifi", "升级任务执行失败")
-    end
-
-    -- 注意：固件版本需≥V2017版本才有`AIRLINK_SFOTA_DONE`事件
-    -- 如下操作，在升级完毕后会重启模组，将版本更新到最新
-    -- 添加5分钟超时机制，如果超时则打印信息并退出
-    local wait_result = sys.waitUntil("AIRLINK_SFOTA_DONE", 300000)
-    if wait_result then
-        log.info("fotawifi","WIFI升级完毕，开始重启")
-        sys.wait(100)
-        pm.reboot()
-    else
-        log.info("fotawifi","WIFI升级超时")
-    end
+if not PRODUCT_KEY or PRODUCT_KEY == "" then
+    log.error("fotawifi", "请在 main.lua 配置 IoT 项目的 PRODUCT_KEY")
+    return
 end
 
--- 启动wifi自动升级任务
-sys.taskInit(fota_wifi_task)
+exfotawifi.request(function(code, reason)
+    if code == 0 then
+        log.info("fotawifi", "WiFi 从机刷写完成，开始重启")
+        sys.timerStart(pm.reboot, 100)
+    elseif reason == "no_update" then
+        log.info("fotawifi", "当前无需升级")
+    else
+        log.error("fotawifi", "WiFi 从机升级失败", code, reason)
+    end
+end, {slave_name = "LuatOS_Air8000S"})

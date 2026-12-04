@@ -53,6 +53,7 @@ static const tp_reg_t tp_regs[] = {
     {"ns2009", &tp_config_ns2009},
 	{"st7232",  &tp_config_st7232},
     {"st7102", &tp_config_st7102},
+    {"ft8756", &tp_config_ft8756},
     #endif
     #endif
 #endif

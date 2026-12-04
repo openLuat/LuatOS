@@ -49,7 +49,7 @@
 
 #### USB 网卡 MAC 配置
 
-USB 网卡（RNDIS/ECM）的 MAC 配置示例见 [`../usb_eth_mac/`](../usb_eth_mac/)：
+USB 网卡（RNDIS/ECM）的 MAC 配置方法：
 
 ```lua
 -- 读模块侧 local mac

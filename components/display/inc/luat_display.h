@@ -94,7 +94,9 @@ struct panel_rgb {
 enum lvds_mode {
     NS          = 0x0,
     JEIDA_24BIT = 0x1,
-    JEIDA_18BIT = 0x2
+    JEIDA_18BIT = 0x2,
+    VESA_24BIT  = 0x3,
+    VESA_18BIT  = 0x4
 };
 
 enum lvds_link_mode {

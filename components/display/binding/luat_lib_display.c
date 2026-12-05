@@ -406,6 +406,57 @@ static int panel_timing_setup(struct luat_display_panel *panel, lua_State *L, in
     return 0;
 }
 
+/*覆盖 LVDS 接口参数（仅 LVDS 面板生效）：
+  - config.lvds_mode     ："jeida18" / "jeida24" / "vesa18" / "vesa24"，未传保持模板值
+  - config.lvds_link     ："single" / "single0" / "single1" / "dual" / "double"，未传保持不变
+  - config.lvds_link_swap：0/1，未传保持不变
+*/
+static void panel_lvds_setup(struct luat_display_panel *panel, lua_State *L)
+{
+    struct panel_lvds *lv = panel->lvds;
+    const char *s;
+
+    lua_getfield(L, 2, "lvds_mode");
+    s = lua_isstring(L, -1) ? lua_tostring(L, -1) : NULL;
+    if (s) {
+        if (strcmp(s, "jeida18") == 0) {
+            lv->mode = JEIDA_18BIT;
+        } else if (strcmp(s, "jeida24") == 0) {
+            lv->mode = JEIDA_24BIT;
+        } else if (strcmp(s, "vesa18") == 0) {
+            lv->mode = VESA_18BIT;
+        } else if (strcmp(s, "vesa24") == 0) {
+            lv->mode = VESA_24BIT;
+        } else {
+            LLOGE("unknown lvds_mode: %s", s);
+        }
+    }
+    lua_pop(L, 1);
+
+    lua_getfield(L, 2, "lvds_link");
+    s = lua_isstring(L, -1) ? lua_tostring(L, -1) : NULL;
+    if (s) {
+        if (strcmp(s, "single") == 0 || strcmp(s, "single0") == 0) {
+            lv->link_mode = SINGLE_LINK0;
+        } else if (strcmp(s, "single1") == 0) {
+            lv->link_mode = SINGLE_LINK1;
+        } else if (strcmp(s, "dual") == 0) {
+            lv->link_mode = DUAL_LINK;
+        } else if (strcmp(s, "double") == 0) {
+            lv->link_mode = DOUBLE_SCREEN;
+        } else {
+            LLOGE("unknown lvds_link: %s", s);
+        }
+    }
+    lua_pop(L, 1);
+
+    lua_getfield(L, 2, "lvds_link_swap");
+    if (lua_isinteger(L, -1)) {
+        lv->link_swap = (unsigned int)lua_tointeger(L, -1);
+    }
+    lua_pop(L, 1);
+}
+
 /*pin引脚配置*/
 static int custom_pin_setup(struct panel_pin_device *pin, lua_State *L) 
 {
@@ -474,6 +525,10 @@ static int custom_pin_setup(struct panel_pin_device *pin, lua_State *L)
  * @int config.pin_dc 数据/命令引脚，默认 0xFF(无，SPI 接口)
  * @table config.custom_cmds 自定义初始化命令序列，每行 {cmd, data..., delay = ms}；
  *        面板初始化期间发送后可释放节省 RAM
+ * @string config.lvds_mode LVDS 数据映射（lvds 接口专用）："jeida18" / "jeida24" / "vesa18" / "vesa24"，
+ *        未传沿用面板模板（custom 面板由 BSP 端口决定默认）
+ * @string config.lvds_link LVDS 链路模式（lvds 接口专用）："single"(默认) / "single1" / "dual" / "double"
+ * @int config.lvds_link_swap LVDS 链路交换（lvds 接口专用），0/1
  * @return bool 成功返回 true，失败返回 false 和错误信息
  */
 static int l_display_init(lua_State *L) 
@@ -542,6 +597,11 @@ static int l_display_init(lua_State *L)
         lua_pushboolean(L, 0);
         lua_pushstring(L, "panel timing setup fail");
         goto init_fail;
+    }
+
+    /*LVDS 面板：位序/链路/交换等接口参数（未传则沿用面板模板）*/
+    if (L_disp->panel->connector_type == LUAT_DISPLAY_CONNECTOR_LVDS && L_disp->panel->lvds != NULL) {
+        panel_lvds_setup(L_disp->panel, L);
     }
 
     /*Lua 自定义初始化命令序列（所有面板通用：RGB/DBI/DSI）*/

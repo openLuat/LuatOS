@@ -64,7 +64,8 @@ static struct luat_display_timing lvds_timing = {
 /*RGB接口参数*/
 struct panel_lvds lvds_custom_rgb = 
 {
-    .mode = JEIDA_24BIT,
+    /* 默认不指定映射：由 BSP 端口按面板规格决定（如 JEIDA 18bit） */
+    .mode = NS,
     .link_mode = SINGLE_LINK0,
     .link_swap = 0,
     .pols = {0, 0},

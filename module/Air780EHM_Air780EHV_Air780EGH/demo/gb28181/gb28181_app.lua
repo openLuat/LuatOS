@@ -300,6 +300,8 @@ sys.taskInit(function()
         local_port  = cfg.LOCAL_PORT,
         keepalive   = cfg.KEEPALIVE,
         expires     = cfg.EXPIRES,
+        -- 上电先注销平台上的旧绑定，避免平台等旧绑定超时才出画面
+        unregister_first = cfg.UNREGISTER_FIRST ~= false,
 
         adapter     = ADAPTER,
 

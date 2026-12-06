@@ -3641,6 +3641,8 @@ end
     是否还在运行"；连续 3 秒为 false 时本层以"外部音频引擎已停止"回收会话
     并发 call/ended（与 BYE 同口径）。引擎在平台关媒体后会自行停止，不提供
     这个钩子时只能靠平台 BYE 结束，会话会残留在 talks() 里。
+@boolean opts.unregister_first 上电/重启后先发 Expires:0 注销平台上的
+    旧绑定，再正常注册。默认 **true**；旧平台不接受注销时显式传 false。
 @return boolean 成功返回 true
 @return string|nil 失败原因
 ]]
@@ -3684,6 +3686,10 @@ function M.start(opts)
     -- 建链前的初值：建链成功后会换成**实际用的**那个端口（可能是系统挑的）
     st.sip_port = g_opts.local_port ~= 0 and g_opts.local_port or 5060
     g_opts.max_msg     = g_opts.max_msg or 8192
+    -- 上电/重启后先发一次 Expires:0 注销旧绑定，再正常注册。
+    -- 平台侧旧绑定没清时，首次 INVITE/出图要等它超时；注销失败会继续
+    -- 正常注册，不阻塞启动。**默认开启**，显式传 false 可关闭。
+    g_opts.unregister_first = g_opts.unregister_first ~= false
 
     -- 点播相关默认值
     g_opts.rtp_port_base    = g_opts.rtp_port_base or 30000

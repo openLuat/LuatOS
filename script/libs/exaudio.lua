@@ -1,8 +1,8 @@
 --[[
 @module exaudio
 @summary exaudio扩展库
-@version 3.13
-@date    2026.11.05
+@version 3.16
+@date    2026.12.06
 @author  拓毅恒
 @description
 本库负责音频硬件初始化、播放、录音和电源控制，可配合 exsip 使用普通 SIP 通话或 CC<->SIP 语音流桥接。
@@ -13,6 +13,12 @@ SIP 对端语音经固件桥接送入 CC 上行；需要固件同时具备 CC、
 并非 CC<->SIP 桥接开关；不要在 CC<->SIP 桥接通话中额外启动该本地 speech 请求。
 CC 与 SIP 两侧的拨号、接听、挂断联动由业务层控制，音频硬件参数仍按实际板型调用 setup() 配置。
 @updates
+    v3.16 2026.12.06
+        1. 支持原生 Air1103 输出队列的固件可一边读卡解码一边定时发帧。
+    v3.15 2026.12.06
+        1. Air1103 本地文件按 10 ms 逐帧播放，输出帧间隔和读取耗时统计。
+    v3.14 2026.12.06
+        1. 在提供 PCM16 转换能力的固件上，Air1103 和片内 DAC 可通过 type=0 播放 MP3 或裸 PCM 文件。
     v3.13 2026.11.05
         1. audio_mode="auto" 改为按固件实际能力选框架：固件带 audio_v2 核心库时优先用 audio_v2 初始化，
            没有 audio_v2 才用旧 audio 框架；不再受模组型号偏好影响。不传 audio_mode 时行为不变。
@@ -132,6 +138,12 @@ CC 与 SIP 两侧的拨号、接听、挂断联动由业务层控制，音频硬
 @usage
 
 -- 版本更新说明
+-- 版本号：202612060003
+--    配套 air1103 在支持的固件上使用原生缓冲发送。
+-- 版本号：202612060002
+--    Air1103 文件播放改为按期限逐帧发送，并记录实际提交间隔。
+-- 版本号：202612060001
+--    新增 F101S3/S4 的 TF 卡 MP3 和 PCM 文件播放。
 -- 版本号：202611051730
 -- 1、更新时间：2026-11-05 17:30
 --    初始化逻辑调整：外置传参 audio_mode="auto" 时先判断固件是否编入 audio_v2 核心库，
@@ -277,6 +289,9 @@ local AUDIO_LEGACY_AVAILABLE = audio ~= nil
 local PREFER_AUDIO_V2 = (MODULE_TYPE ~= "air780e" and MODULE_TYPE ~= "air8000" and
     MODULE_TYPE ~= "air700" and MODULE_TYPE ~= "air1780")
 local USE_AUDIO_V2 = AUDIO_V2_AVAILABLE and (PREFER_AUDIO_V2 or not AUDIO_LEGACY_AVAILABLE)
+-- BSP 可通过 codec.pcm16_converter 提供分块混音和重采样。
+local pcm_file_supported = codec and type(codec.pcm16_converter) == "function"
+local pcm_file_session
 
 -- ==================== 常量定义 ====================
 local I2S_ID = 0
@@ -573,6 +588,12 @@ end
 
 -- ==================== audio_v2 回调处理 ====================
 local function audio_v2_callback(request_index, event, param)
+    local file = pcm_file_session
+    if file and file.id == request_index then
+        if event == audio_v2.REQUEST_DRIVER_START then file.started = true end
+        if event == audio_v2.REQUEST_END then file.ended = true end
+        return
+    end
     if event == audio_v2.REQUEST_START then
         -- REQUEST_START对播放和录音请求都会触发，需区分打印
         if audio_v2_record_request_index == request_index then
@@ -1104,7 +1125,7 @@ local function audio_v2_setup()
         -- I2S参数配置: 供cc通话下行record数据源使用(780EHM等)。
         -- 注意: 实测 Air1601/Air1602 调用 audio_v2.config 会触发底层 UsageFault(pc=0)死机,
         --       且其 Air1103 UART 录音/播放场景不需要 I2S 参数, 故 Air1601/Air1602 跳过配置。
-        if MODULE_TYPE ~= "air1601" and MODULE_TYPE ~= "air1602" then
+        if audio_setup_param.call_i2s ~= false and MODULE_TYPE ~= "air1601" and MODULE_TYPE ~= "air1602" then
             audio_v2.config(audio_v2.CFG_PARAM_I2S_MODE, audio_v2.CFG_VALUE_I2S_MODE_LSB)
             audio_v2.config(audio_v2.CFG_PARAM_I2S_FRAME_BITS, 16, 16)
             audio_v2.config(audio_v2.CFG_PARAM_I2S_CHANNEL_TYPE, audio_v2.CFG_VALUE_I2S_CHANNEL_TYPE_RIGHT)
@@ -1594,6 +1615,7 @@ end
 -- 不负责开启桥接或建立 CC/SIP 呼叫。i2s_sample、bits_per_sample、channels 是硬件配置，
 -- 不改变 SIP 的 SDP 编解码协商，也不改变 sip_voip_start() 使用的 8 kHz/16 bit/单声道 PCM 格式。
 function exaudio.setup(audioConfigs)
+    if pcm_file_session then return false, "busy" end
     if not audioConfigs or type(audioConfigs) ~= "table" then
         log.error("配置参数必须为table类型")
         return false
@@ -1700,10 +1722,29 @@ function exaudio.setup(audioConfigs)
         audio_setup_param.dac_ctrl = audioConfigs.dac_ctrl
     elseif audio_setup_param.model == "air1103" then
         audio_setup_param.uart_id = audioConfigs.uart_id or 1
+        local wait_ms = audioConfigs.wait_ready_ms
+        if wait_ms ~= nil and (math.type(wait_ms) ~= "integer" or wait_ms <= 0) then
+            return false, "invalid_ready_timeout"
+        end
+        audio_setup_param.call_i2s = audioConfigs.call_i2s
         air1103 = require "air1103"
-        if not air1103.init(audio_setup_param.uart_id, 2000000) then
+        if not air1103.init(audio_setup_param.uart_id, 2000000, wait_ms ~= nil) then
             log.error("exaudio.setup", "Air1103 芯片初始化失败")
             return false
+        end
+        if wait_ms then
+            local ready = false
+            air1103.on_audio_data(function(data) ready = #data == 512 end)
+            air1103.set_rx_enable(true)
+            local elapsed = 0
+            while not ready and elapsed < wait_ms do
+                sys.wait(10)
+                elapsed = elapsed + 10
+            end
+            air1103.on_audio_data(nil)
+            air1103.set_rx_enable(false)
+            if not ready then air1103.uninit() return false, "ready_timeout" end
+            if not air1103.stop_audio(true) then air1103.uninit() return false, "uart_write_failed" end
         end
         log.info("exaudio.setup", "Air1103 芯片初始化完成")
     else
@@ -1808,9 +1849,158 @@ function exaudio.setup(audioConfigs)
     end
 end
 
--- 开始播放。Air1103 type=1 需要 audio_mode=new 及固件 tts_pcm 能力。
--- TTS 返回 true 仅表示受理; cbfnc(PLAY_DONE, reason) 通知 done/stopped/错误。
+-- codec.data 输出交错 PCM16。每个文件持有独立转换器，跨读取保留采样相位。
+local function open_pcm_file(s, cfg)
+    local ext = cfg.content:match("%.([^./]+)$")
+    ext = ext and ext:lower()
+    local rate, bits, channels, signed
+    if ext == "mp3" then
+        s.decoder = codec.create(codec.MP3, true)
+        if not s.decoder then return false, "decoder_unavailable" end
+        local ok, format
+        ok, format, channels, rate, bits, signed = codec.info(s.decoder, cfg.content)
+        if not ok then return false, "invalid_mp3" end
+        s.buffer = zbuff.create(16384)
+        if not s.buffer then return false, "no_memory" end
+    elseif ext == "pcm" then
+        rate = cfg.sample_rate or cfg.sampling_rate
+        bits = cfg.data_bits or cfg.sampling_depth or 16
+        channels = cfg.channel_nums or cfg.channels or 1
+        signed = cfg.is_signed ~= false and cfg.signed_or_unsigned ~= false
+        s.fp = io.open(cfg.content, "rb")
+        if not s.fp then return false, "open_failed" end
+        s.remaining = s.fp:seek("end")
+        if not s.remaining or not s.fp:seek("set", 0) then return false, "read_failed" end
+        if channels ~= 1 and channels ~= 2 then return false, "unsupported_format" end
+        if s.remaining == 0 or s.remaining % (channels * 2) ~= 0 then return false, "invalid_pcm" end
+    else
+        return false, "unsupported_format"
+    end
+    if bits ~= 16 or not signed then return false, "unsupported_format" end
+    s.rate = s.air and 16000 or rate
+    if not s.air and (rate == 11025 or rate == 22050 or rate == 44100) then s.rate = rate * 160 // 147 end
+    local ok, converter = pcall(codec.pcm16_converter, rate, channels, s.rate)
+    if not ok then return false, "unsupported_format" end
+    s.convert = converter
+    return true
+end
+
+local function read_pcm_file(s)
+    local data, eof
+    if s.decoder then
+        local ok, reason = codec.data(s.decoder, s.buffer, 4096)
+        if reason then return nil, reason end
+        data = ok and s.buffer:toStr(0, s.buffer:used()) or ""
+        eof = not ok
+    else
+        local n = math.min(s.remaining, 4096)
+        data = n > 0 and s.fp:read(n) or ""
+        if not data or #data ~= n then return nil, "read_failed" end
+        s.remaining = s.remaining - n
+        eof = s.remaining == 0
+    end
+    s.eof = eof
+    return s.convert(data, eof)
+end
+
+local function play_pcm_file(s)
+    if s.air then
+        return air1103.play_file(function()
+            local data, err = read_pcm_file(s)
+            return data, err or s.eof
+        end, function() return s.reason end)
+    end
+    local pending = ""
+    while not s.reason do
+        local space = 0
+        if s.ended then
+            return s.started and s.sent_end and audio_v2.output_error() == 0 and "done" or "output_failed"
+        elseif s.started then
+            if audio_v2.output_error() ~= 0 then return "output_failed" end
+            if not s.sent_end then
+                local ok, _, free = audio_v2.input(s.id)
+                if not ok then return "output_failed" end
+                space = free
+            end
+        end
+        if space > 0 then
+            if not s.eof and #pending == 0 then
+                local data, err = read_pcm_file(s)
+                if not data then return err end
+                pending = data
+            end
+            local n = math.min(space, #pending)
+            n = n - n % 2
+            if n > 0 then
+                local ok, accepted = audio_v2.input(s.id, pending:sub(1, n))
+                if not ok then return "output_failed" end
+                n = accepted
+            end
+            pending = pending:sub(n + 1)
+            if s.eof and #pending == 0 then
+                if not audio_v2.input(s.id, nil, true) then return "output_failed" end
+                s.sent_end = true
+            end
+        end
+        sys.wait(5)
+    end
+    return s.reason
+end
+
+local function close_pcm_file(s)
+    if s.fp then s.fp:close() end
+    if s.decoder then codec.release(s.decoder) end
+end
+
+local function start_pcm_file(cfg, air)
+    if air and type(air1103.play_file) ~= "function" then return false, "unsupported" end
+    local s = {air = air}
+    local called, ok, reason = pcall(open_pcm_file, s, cfg)
+    if not called or not ok then close_pcm_file(s) return false, reason or "open_failed" end
+    if air then
+        ok = air1103.set_volume(air1103_vol, true)
+        if not ok then reason = "uart_write_failed" end
+        if ok then air1103_playing = true end
+    else
+        ok, s.id = audio_v2.stream(audio_v2.DATA_CODEC_TYPE_RAW, s.rate, 16, 1, true, cfg.priority, cfg.driver_probe_id)
+    end
+    if not ok then close_pcm_file(s) return false, reason or "output_failed" end
+    pcm_file_session = s
+    sys.taskInit(function()
+        local ran, result = pcall(play_pcm_file, s)
+        reason = ran and result or "playback_failed"
+        if s.air then
+            air1103_playing = false
+        else
+            -- EOF 后 END 可能已进入 VM 队列，等回调后再回收请求号或启动下个文件。
+            while not s.started and not s.ended do sys.wait(5) end
+            if not s.ended and (not s.sent_end or audio_v2.output_error() ~= 0) then audio_v2.stop(s.id) end
+            while not s.ended do sys.wait(5) end
+            if audio_v2.is_all_done() then audio_v2.shutdown(true, false, false, cfg.driver_probe_id) end
+        end
+        close_pcm_file(s)
+        pcm_file_session = nil
+        if cfg.cbfnc then cfg.cbfnc(exaudio.PLAY_DONE, reason) end
+        sys.publish(EX_MSG_PLAY_DONE, reason)
+    end)
+    return true
+end
+
+-- type=0 文件播放和 Air1103 TTS 均可用 cbfnc(PLAY_DONE, reason) 获取异步结果。
 function exaudio.play_start(playConfigs)
+    if pcm_file_session then return false, "busy" end
+    if pcm_file_supported and USE_AUDIO_V2 and type(playConfigs) == "table" and playConfigs.type == 0
+        and type(playConfigs.content) == "string" then
+        local air = audio_setup_param.model == "air1103"
+        if air or (audio_setup_param.model == "dac" and type(audio_v2.output_error) == "function") then
+            if air and not air1103 then return false, "not_initialized" end
+            if air and (air1103_playing or air1103_recording or air1103.is_running()) then return false, "busy" end
+            if air or playConfigs.content:lower():match("%.mp3$") or playConfigs.content:lower():match("%.pcm$") then
+                if not air and not audio_v2.is_all_done() then return false, "busy" end
+                return start_pcm_file(playConfigs, air)
+            end
+        end
+    end
     -- Air1103 模式: TTS(type=1) 与 PCM 流式播放(type=2) 共用一个下行流。
     if audio_setup_param.model == "air1103" then
         if not air1103 then
@@ -2316,6 +2506,7 @@ end
 -- @return written 实际写入的字节数(audio_v2)
 -- @return free_len FIFO剩余空间(audio_v2)
 function exaudio.play_stream_write(data, is_end)
+    if pcm_file_session then return false, "busy" end
     if audio_setup_param.model == "air1103" then
         if air1103_tts_session then return false, "busy" end
         if not air1103 then return false end
@@ -2357,6 +2548,7 @@ end
 
 -- 停止播放
 function exaudio.play_stop(stopConfigs)
+    if pcm_file_session then pcm_file_session.reason = "stopped" return true end
     if audio_setup_param.model == "air1103" then
         if not air1103 then return false end
         if air1103_tts_session then
@@ -2435,6 +2627,7 @@ end
 
 -- 检查播放是否结束
 function exaudio.is_end()
+    if pcm_file_session then return false end
     if audio_setup_param.model == "air1103" then
         return not air1103_playing
     end
@@ -2467,6 +2660,7 @@ local audio_v2_record_codec_map = {
 
 -- 开始录音
 function exaudio.record_start(recodConfigs)
+    if pcm_file_session then return false, "busy" end
     -- 录音启动会复位 Air1103; TTS 全生命周期内拒绝新录音, 不改已有录音/MIC状态。
     if audio_setup_param.model == "air1103" and air1103_tts_session then
         return false, "busy"
@@ -2803,6 +2997,7 @@ end
 -- @param data 最后一帧数据(可选,audio_v2流式播放)
 -- @return 是否成功
 function exaudio.finish(data)
+    if pcm_file_session then return false, "busy" end
     if audio_setup_param.model == "air1103" then
         if air1103_tts_session then return false, "busy" end
         if not air1103 then return false end
@@ -3095,7 +3290,7 @@ end
 exaudio.version()
 ]]
 function exaudio.version()
-    return "202611051730"
+    return "202612060003"
 end
 
 --[[

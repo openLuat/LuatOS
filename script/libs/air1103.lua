@@ -2,8 +2,8 @@
     @module  air1103
     @summary 合宙 Air1103 语音芯片 PCM+PCM 串口协议驱动（exaudio 内部驱动）
     @remark 内部模块：仅供 exaudio 扩展库调用，业务代码请勿直接 require；使用 Air1103 请走 exaudio.setup({model="air1103"})。
-    @version 1.5
-    @date    2026.10.16
+    @version 1.7
+    @date    2026.12.06
     @author  拓毅恒
     @usage
         local air1103 = require "air1103"
@@ -112,9 +112,11 @@ local function pack(cmd, payload)
     local ln = payload and #payload or 0
     local body = string.char(0x55, 0xAA, math.floor(ln / 256), ln % 256)
         .. cmd .. (payload or "")
+    if crypto and crypto.checksum then
+        return body .. string.char(crypto.checksum(body, 1))
+    end
     local sum = 0
-    local tbl = { body:byte(1, -1) }
-    for i = 1, #tbl do sum = sum + tbl[i] end
+    for i = 1, #body do sum = sum + body:byte(i) end
     return body .. string.char(sum % 256)
 end
 
@@ -134,14 +136,16 @@ end
 -- 初始化串口并注册接收回调
 -- @param id   串口 ID, 默认 1
 -- @param baud 波特率, 默认 2000000(固定 2M)
+-- @param exclusive 可选，要求本次调用独占并打开串口
 -- @return boolean true=成功 false=失败
-function air1103.init(id, baud)
-    if is_inited then return true end
+function air1103.init(id, baud, exclusive)
+    if is_inited then return not exclusive end
     UART_ID = id or 1
+    if exclusive and uart.is_open and uart.is_open(UART_ID) then return false end
     BAUD = baud or 2000000
-    local ok = uart.setup(UART_ID, BAUD, 8, 1, uart.NONE, uart.LSB, 10240)
-    if not ok then
-        log.error("air1103", "串口初始化失败", UART_ID, BAUD)
+    local result = uart.setup(UART_ID, BAUD, 8, 1, uart.NONE, uart.LSB, 10240)
+    if result ~= 0 then
+        log.error("air1103", "串口初始化失败", UART_ID, BAUD, result)
         return false
     end
     uart.on(UART_ID, "receive", on_uart_receive)
@@ -241,10 +245,11 @@ end
 -- ==================== 控制指令 ====================
 -- 停止 Air1103 发送上行音频(命令 02 01, 无数据)
 -- @return boolean
-function air1103.stop_audio()
+function air1103.stop_audio(check_write)
     if not is_inited then return false end
-    uart.write(UART_ID, pack(CMD_DOWN_STOP, nil))
-    return true
+    local frame = pack(CMD_DOWN_STOP, nil)
+    local n = uart.write(UART_ID, frame)
+    return not check_write or n == #frame
 end
 
 -- 程序复位 Air1103(命令 02 05, 数据 00=程序复位)
@@ -260,11 +265,12 @@ end
 -- 设置播放音量(命令 02 03, 数据 0~31)
 -- @param vol 音量值 0~31
 -- @return boolean
-function air1103.set_volume(vol)
+function air1103.set_volume(vol, check_write)
     if not is_inited then return false end
     vol = math.max(0, math.min(31, vol or 20))
-    uart.write(UART_ID, pack(CMD_DOWN_VOL, string.char(vol)))
-    return true
+    local frame = pack(CMD_DOWN_VOL, string.char(vol))
+    local n = uart.write(UART_ID, frame)
+    return not check_write or n == #frame
 end
 
 -- ==================== 流式播放(下行) ====================
@@ -279,7 +285,9 @@ function air1103.play_stream_start(vol, options)
     if not is_inited then return false, "not_initialized" end
     report_tx_error = options and options.report_tx_error == true or false
     tx_error = nil
-    if vol then air1103.set_volume(vol) end
+    if vol and not air1103.set_volume(vol, options and options.check_volume) then
+        return false, "uart_write_failed"
+    end
     if not stream_buff then
         stream_buff = zbuff.create(STREAM_BUFF_LEN, 0, zbuff.HEAP_AUTO)
     end
@@ -420,6 +428,100 @@ end
 -- UART 提交失败/短写, 不代表芯片播放 ACK; 每次启动流时清空
 function air1103.get_tx_error()
     return tx_error
+end
+
+-- 原生发送器独占输出节拍。Lua 按解码块填队列，满时才等待，EOF 后等尾帧发出。
+local function feed_output(tx, read_pcm, stop_reason)
+    local tail, max_read = "", 0
+    repeat
+        if stop_reason() then return stop_reason() end
+        local start = us_now()
+        local chunk, eof = read_pcm()
+        max_read = math.max(max_read, us_now() - start)
+        if not chunk then return eof end
+        local data = tail .. chunk
+        if eof then data = data .. string.rep("\0", (-#data) % FRAME_DOWN) end
+        local whole = #data - #data % FRAME_DOWN
+        tail = data:sub(whole + 1)
+        if #tail > 0 then data = data:sub(1, whole) end
+        local pos = 0
+        while pos < whole do
+            local n, err = tx:write(data, pos)
+            if not n then return err end
+            pos = pos + n
+            if pos < whole then
+                sys.wait(10)
+                if stop_reason() then return stop_reason() end
+            end
+        end
+    until eof
+    tx:finish()
+    while not stop_reason() do
+        local done, err, frames, gap, late, underruns = tx:status()
+        if done then
+            log.info("air1103.file", "native", "frames", frames, "max_gap_us", gap,
+                     "gaps_gt_15ms", late, "underruns", underruns, "max_read_us", max_read)
+            if err then return err end
+            sys.wait(100)
+            return stop_reason() or "done"
+        end
+        sys.wait(10)
+    end
+    return stop_reason()
+end
+
+-- 文件有明确 EOF。read_pcm 返回 PCM 字符串和 EOF，失败时返回 nil 和原因。
+-- 每帧发送后立即准备下一帧，留出读卡和解码时间。只对文件尾的残帧补零。
+function air1103.play_file(read_pcm, stop_reason)
+    if audio_v2 and type(audio_v2.air1103_output) == "function" then
+        local tx, err = audio_v2.air1103_output(UART_ID)
+        if not tx then return err end
+        local ok, result = pcall(feed_output, tx, read_pcm, stop_reason)
+        tx:close()
+        if not ok then error(result) end
+        return result
+    end
+    local due, last, frames = nil, nil, 0
+    local max_gap, late_gaps, max_read = 0, 0, 0
+    local function send(pcm)
+        local packet = pack(CMD_DOWN_AUDIO, pcm)
+        local now = us_now()
+        due = due or now
+        while due - now > 0 do
+            sys.wait((due - now + 999) // 1000)
+            if stop_reason() then return stop_reason() end
+            now = us_now()
+        end
+        if not is_inited or uart.write(UART_ID, packet) ~= #packet then return "uart_write_failed" end
+        if last then
+            local gap = now - last
+            max_gap = math.max(max_gap, gap)
+            if gap > 15000 then late_gaps = late_gaps + 1 end
+        end
+        last, frames = now, frames + 1
+        -- 按绝对期限发送，迟到后留至少 8.5 ms，避免多帧背靠背写入模块 FIFO。
+        due = now + math.max(8500, TX_INTERVAL_US + (due - now))
+    end
+    local tail = ""
+    repeat
+        if stop_reason() then return stop_reason() end
+        local start = us_now()
+        local chunk, eof = read_pcm()
+        max_read = math.max(max_read, us_now() - start)
+        if not chunk then return eof end
+        local data = tail .. chunk
+        if eof then data = data .. string.rep("\0", (-#data) % FRAME_DOWN) end
+        local whole = #data - #data % FRAME_DOWN
+        for pos = 1, whole, FRAME_DOWN do
+            local err = send(data:sub(pos, pos + FRAME_DOWN - 1))
+            if err then return err end
+        end
+        tail = data:sub(whole + 1)
+    until eof
+    sys.wait(100) -- 留出模块播放尾帧的时间
+    log.info("air1103.file", "frames", frames, "max_gap_us", max_gap,
+             "gaps_gt_15ms", late_gaps, "max_read_us", max_read)
+    return stop_reason() or "done"
 end
 
 -- ==================== 直接播放(下行, 绕过流式队列) ====================

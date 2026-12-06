@@ -630,33 +630,44 @@ static int l_gpio_pulse(lua_State *L) {
     int pin,delay = 0;
     char tmp = 0;
     size_t len = 0;
+    size_t level_bits = 0;
+    lua_Integer bits = 0;
     char* level = NULL;
     if (lua_isinteger(L, lua_upvalueindex(1))){
         pin = lua_tointeger(L, lua_upvalueindex(1));
         if (lua_isinteger(L, 1)){
             tmp = (char)luaL_checkinteger(L, 1);
             level = &tmp;
+            level_bits = 8;
         }else if (lua_isstring(L, 1)){
             level = (char*)luaL_checklstring(L, 1, &len);
+            level_bits = len * 8;
         }
-        len = luaL_checkinteger(L, 2);
+        bits = luaL_checkinteger(L, 2);
         delay = luaL_checkinteger(L, 3);
     } else {
         pin = luaL_checkinteger(L, 1);
         if (lua_isinteger(L, 2)){
             tmp = (char)luaL_checkinteger(L, 2);
             level = &tmp;
+            level_bits = 8;
         }else if (lua_isstring(L, 2)){
             level = (char*)luaL_checklstring(L, 2, &len);
+            level_bits = len * 8;
         }
-        len = luaL_checkinteger(L, 3);
+        bits = luaL_checkinteger(L, 3);
         delay = luaL_checkinteger(L, 4);
     }
     if (pin < 0 || pin >= LUAT_GPIO_PIN_MAX) {
         LLOGD("pin id out of range (0-127)");
         return 0;
     }
-    luat_gpio_pulse(pin,(uint8_t*)level,len,delay);
+    // level 只有 8 bit(整数) 或 8*字符串长度, 超出就会让平台层越界读
+    if (level == NULL || bits <= 0 || (size_t)bits > level_bits) {
+        LLOGW("pulse length %d out of range, level data has %d bits", (int)bits, (int)level_bits);
+        return 0;
+    }
+    luat_gpio_pulse(pin,(uint8_t*)level,(uint16_t)bits,delay);
     return 0;
 }
 

@@ -30,6 +30,10 @@ __AIRLINK_CODE_IN_RAM__ int luat_airlink_cmd_exec_dev_info(luat_airlink_cmd_t* c
     int source = luat_airlink_context_link();
     if (source >= 0) {
         luat_airlink_link_update_peer(source, &snapshot);
+        /* 实例模式也要同步旧单例全局: 共享代码里仍有按"单对端"读取这个全局的消费者
+         * (gpio.get 的 wifi.version 门槛、luat_airlink_has_wifi()、sFOTA 版本判断),
+         * 不同步的话它们在实例模式下恒读到 0, 表现为"gpio.get 不支持"这类假故障。 */
+        g_airlink_ext_dev_info = snapshot;
         return 0;
     }
 #endif

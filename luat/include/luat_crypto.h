@@ -2,6 +2,19 @@
 #define LUAT_CRYPTO_H
 #include "luat_base.h"
 
+#ifdef LUAT_USE_CRYPTO_ASYNC
+/** Compute an unsigned big-endian power modulo a positive odd modulus. */
+int luat_crypto_modexp(const uint8_t *base, size_t blen, const uint8_t *exp,
+                       size_t elen, const uint8_t *mod, size_t mlen, uint8_t *out);
+/** Derive olen bytes from binary password and salt with HMAC-SHA512. */
+int luat_crypto_pbkdf2_sha512(const uint8_t *pw, size_t plen, const uint8_t *salt,
+                             size_t slen, uint32_t iterations, uint8_t *out, size_t olen);
+#ifdef __LUATOS__
+int luat_crypto_modexp_async(lua_State *L);
+int luat_crypto_pbkdf2_async(lua_State *L);
+#endif
+#endif
+
 #define LUAT_CRYPTO_AES_ECB 1
 #define LUAT_CRYPTO_AES_CBC 2
 #define LUAT_CRYPTO_AES_CTR 3

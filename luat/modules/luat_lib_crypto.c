@@ -1125,6 +1125,10 @@ static int l_crypto_utest(lua_State *L) {
 #include "rotable2.h"
 static const rotable_Reg_t reg_crypto[] =
 {
+#ifdef LUAT_USE_CRYPTO_ASYNC
+    { "modexp", ROREG_FUNC(luat_crypto_modexp_async)},
+    { "pbkdf2_hmac_sha512", ROREG_FUNC(luat_crypto_pbkdf2_async)},
+#endif
     { "md5" ,           ROREG_FUNC(l_crypto_md5            )},
     { "sha1" ,          ROREG_FUNC(l_crypto_sha1           )},
     { "sha256" ,        ROREG_FUNC(l_crypto_sha256         )},

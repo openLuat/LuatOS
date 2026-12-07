@@ -147,15 +147,10 @@ void luat_pushcwait_error(lua_State *L, int arg_num) {
 int luat_cbcwait(lua_State *L, uint64_t id, int arg_num) {
     if(lua_getglobal(L, "sys_pub") != LUA_TFUNCTION)
         return 0;
-    char* topic = (char*)luat_heap_malloc(1 + sizeof(uint64_t));
-    if (topic == NULL) {
-        LLOGE("out of memory when malloc topic");
-        return 0;
-    }
+    char topic[1 + sizeof(id)];
     topic[0] = 0x01;
     memcpy(topic + 1,&id,sizeof(uint64_t));
     lua_pushlstring(L,topic,1 + sizeof(uint64_t));
-    luat_heap_free(topic);
     lua_rotate(L,-arg_num-2,2);
     lua_call(L, arg_num + 1, 0);
     return 1;

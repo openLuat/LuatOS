@@ -82,7 +82,7 @@ cd bsp\pc
   - `http_basic`:`http://www.qq.com` HTTP 连通性
   - `https_basic`:`https://www.qq.com` HTTPS 连通性
   - `socket_udp_limit_basic`:PC 本地 UDP `socket.rx(limit)` 读截断后丢弃剩余 datagram，位于 `testcase/utest/net/socket_udp_limit_basic/`
-- 其它组:`lib/core_basic`、`lib/crypto_basic`、`sys/ndk_basic`
+- 其它组:`lib/core_basic`、`lib/crypto_basic`、`lib/miniz_basic`、`lib/fft_basic`、`sys/ndk_basic`
 - 也可以继续直接运行模拟器:
 
 ```powershell

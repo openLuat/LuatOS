@@ -698,12 +698,25 @@ integral_err_imag:
     return luaL_error(L, "imag must be number array or zbuff");
 }
 
+#ifdef LUAT_USE_UTEST
+extern int luat_fft_utest(lua_State *L, const char *case_name);
+static int l_fft_utest(lua_State *L)
+{
+    const char *case_name = luaL_optstring(L, 1, "all");
+    lua_pushboolean(L, luat_fft_utest(L, case_name) == 0);
+    return 1;
+}
+#endif
+
 static const rotable_Reg_t reg_fft[] = {
     { "generate_twiddles", ROREG_FUNC(l_fft_generate_twiddles) },
     { "generate_twiddles_q15_to_zbuff", ROREG_FUNC(l_fft_generate_twiddles_q15_to_zbuff) },
     { "run", ROREG_FUNC(l_fft_run) },
     { "ifft", ROREG_FUNC(l_fft_ifft) },
     { "fft_integral", ROREG_FUNC(l_fft_integral) },
+#ifdef LUAT_USE_UTEST
+    { "utest", ROREG_FUNC(l_fft_utest) },
+#endif
     { NULL, ROREG_INT(0) }
 };
 

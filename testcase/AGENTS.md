@@ -16,7 +16,7 @@ testcase/
 │   └── testreport.lua
 ├── utest/            # C-layer utest suites (xxx.utest(case) bridges)
 │   ├── net/          #   tcp_basic, http_basic, https_basic, dtls_basic, socket_udp_limit_basic
-│   ├── lib/          #   core_basic, crypto_basic
+│   ├── lib/          #   core_basic, crypto_basic, fft_basic
 │   ├── sys/          #   ndk_basic
 │   ├── fs/           #   pgfs_basic, romfs_basic
 │   └── drv/          #   uart_basic, mobile_rfa_basic

@@ -21,7 +21,8 @@
 
 #define CPU3D_MAX_VERTICES 8
 #define CPU3D_MIN_ZOOM 25
-#define CPU3D_MAX_ZOOM 100
+#define CPU3D_MAX_ZOOM 200
+#define CPU3D_PINCH_MIN_DISTANCE 8
 #define CPU3D_MAX_SPAN 4096
 
 #define CPU3D_CAMERA_Z 1024
@@ -54,8 +55,13 @@ typedef struct {
     cpu3d_custom_mesh_t *custom_mesh;
     lv_color_t color;
     lv_point_t drag_start;
+    lv_point_t point[2];
+    lv_indev_t *pointer[2];
     int16_t drag_pitch, drag_yaw;
-    bool dragging;
+    uint32_t pinch_distance;
+    uint8_t pinch_start_zoom;
+    bool draggable;
+    bool pinch_zoom;
     uint16_t pitch, yaw;
     uint8_t zoom;
     bool wireframe;
@@ -63,6 +69,8 @@ typedef struct {
 
 #define MESH_MAX_VERTICES 1024
 #define MESH_MAX_TRIANGLES 2048
+#define MESH_MAX_PARTS 16
+#define MESH_TEXTURE_MAX_SPAN 256
 #define MESH_RADIUS 445
 #define MESH_STRIP_ROWS 16
 #define MESH_DEPTH_SCALE (1 << 24)
@@ -95,6 +103,8 @@ typedef struct {
     lv_color_t color;
     uint8_t material;
     bool receives_shadow;
+    bool textured;
+    uint8_t part;
 } mesh_face_t;
 
 typedef struct {
@@ -108,6 +118,16 @@ typedef struct {
     uint16_t color;
 } mesh_raster_face_t;
 
+typedef struct {
+    uint16_t u, v;
+} mesh_uv_t;
+
+typedef struct {
+    uint16_t first, last;
+    cpu3d_vec_t offset;
+    bool hidden;
+} mesh_part_t;
+
 struct cpu3d_custom_mesh {
     lv_draw_buf_t *image;
     cpu3d_vec_t *vertices;
@@ -116,9 +136,18 @@ struct cpu3d_custom_mesh {
     mesh_raster_face_t *raster_faces;
     uint16_t *depth;
     uint8_t *shadow_mask;
+    uint8_t *texture;
+    mesh_uv_t *uv;
+    uint16_t tex_width, tex_height;
+    uint8_t render_divisor;
     mesh_shadow_plane_t shadow_plane;
+    mesh_part_t *parts;
     uint16_t vertex_count, face_count;
-    uint16_t width, height;
+    uint8_t part_count;
+    uint16_t width, height; /* Logical raster dimensions, before trimming. */
+    lv_area_t render_area;
+    bool tight_bounds;
+    bool has_render_area;
     bool dirty;
 };
 
@@ -315,12 +344,44 @@ static size_t mesh_array(lua_State *L, int table, const char *key, size_t min, s
     return size;
 }
 
-static void mesh_read_vertices(lua_State *L, int array, cpu3d_vec_t *vertices, size_t count)
+/* RGB565 little-endian texels are copied while the Lua string is rooted. */
+static const char *mesh_read_texture(lua_State *L, int idx, uint16_t *width, uint16_t *height)
+{
+    lua_pushliteral(L, "texture");
+    lua_rawget(L, idx);
+    if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        return NULL;
+    }
+    luaL_checktype(L, -1, LUA_TTABLE);
+    int config = lua_gettop(L);
+    lua_getfield(L, config, "width");
+    lua_getfield(L, config, "height");
+    lua_Integer w = luaL_checkinteger(L, -2), h = luaL_checkinteger(L, -1);
+    lua_pop(L, 2);
+    if (w < 1 || w > MESH_TEXTURE_MAX_SPAN || h < 1 || h > MESH_TEXTURE_MAX_SPAN) {
+        luaL_error(L, "cpu3d: texture width and height must be in 1..256");
+    }
+    lua_getfield(L, config, "rgb565");
+    luaL_checktype(L, -1, LUA_TSTRING);
+    size_t length;
+    const char *pixels = luaL_checklstring(L, -1, &length);
+    if (length != (size_t)w * h * 2) {
+        luaL_error(L, "cpu3d: incorrect RGB565 texture length");
+    }
+    *width = (uint16_t)w;
+    *height = (uint16_t)h;
+    return pixels;
+}
+
+static void mesh_read_vertices(lua_State *L, int array, cpu3d_vec_t *vertices, size_t count,
+                               mesh_uv_t *uv, uint16_t tex_width, uint16_t tex_height)
 {
     for (size_t i = 0; i < count; i++) {
         lua_rawgeti(L, array, i + 1);
-        if (!lua_istable(L, -1) || lua_rawlen(L, -1) != 3) {
-            luaL_error(L, "cpu3d: vertex must be {x,y,z}");
+        size_t length = lua_istable(L, -1) ? lua_rawlen(L, -1) : 0;
+        if (length != 3 && (length != 5 || !uv)) {
+            luaL_error(L, "cpu3d: expected {x,y,z} or {x,y,z,u,v} with a texture");
         }
         int row = lua_gettop(L);
         int x = (int)mesh_integer(L, row, 1, -MESH_RADIUS, MESH_RADIUS);
@@ -330,6 +391,10 @@ static void mesh_read_vertices(lua_State *L, int array, cpu3d_vec_t *vertices, s
             luaL_error(L, "cpu3d: vertex is outside model radius 445");
         }
         vertices[i] = (cpu3d_vec_t){(int16_t)x, (int16_t)y, (int16_t)z};
+        if (uv) {
+            uv[i].u = length == 5 ? (uint16_t)mesh_integer(L, row, 4, 0, tex_width - 1) : UINT16_MAX;
+            uv[i].v = length == 5 ? (uint16_t)mesh_integer(L, row, 5, 0, tex_height - 1) : 0;
+        }
         lua_pop(L, 1);
     }
 }
@@ -386,12 +451,61 @@ static void mesh_read_faces(lua_State *L, int array, mesh_face_t *faces, size_t 
         face->color = length >= 4 ? lv_color_hex((uint32_t)mesh_integer(L, row, 4, 0, 0xffffff)) : color;
         face->material = length == 5 ? mesh_read_material(L, row) : MESH_MATERIAL_LEGACY;
         face->receives_shadow = false;
+        face->part = 0;
         lua_pop(L, 1);
     }
 }
 
+/* Moving parts own disjoint, inclusive vertex ranges. A triangle must be rigid. */
+static const uint8_t *mesh_read_parts(lua_State *L, int idx, mesh_part_t *parts, size_t *count,
+                                     size_t vertex_count, mesh_face_t *faces, size_t face_count)
+{
+    lua_pushliteral(L, "parts");
+    lua_rawget(L, idx);
+    if (lua_isnil(L, -1)) {
+        lua_pop(L, 1);
+        return NULL;
+    }
+    luaL_checktype(L, -1, LUA_TTABLE);
+    *count = lua_rawlen(L, -1);
+    if (*count == 0 || *count > MESH_MAX_PARTS) {
+        luaL_error(L, "cpu3d: expected 1..16 movable parts");
+    }
+    int part_array = lua_gettop(L);
+    uint8_t *owners = lua_newuserdata(L, vertex_count);
+    memset(owners, 0, vertex_count);
+    for (size_t i = 0; i < *count; ++i) {
+        lua_rawgeti(L, part_array, i + 1);
+        int row = lua_gettop(L);
+        if (!lua_istable(L, row) || lua_rawlen(L, row) != 2) {
+            luaL_error(L, "cpu3d: part must be {first,last}");
+        }
+        size_t first = (size_t)mesh_integer(L, row, 1, 1, vertex_count) - 1;
+        size_t last = (size_t)mesh_integer(L, row, 2, first + 1, vertex_count) - 1;
+        parts[i].first = (uint16_t)first;
+        parts[i].last = (uint16_t)last;
+        for (size_t v = first; v <= last; ++v) {
+            if (owners[v] != 0) {
+                luaL_error(L, "cpu3d: overlapping part ranges");
+            }
+            owners[v] = (uint8_t)(i + 1);
+        }
+        lua_pop(L, 1);
+    }
+    for (size_t i = 0; i < face_count; ++i) {
+        mesh_face_t *face = &faces[i];
+        uint8_t owner = owners[face->index[0]];
+        if (owners[face->index[1]] != owner || owners[face->index[2]] != owner) {
+            luaL_error(L, "cpu3d: triangle crosses part boundaries");
+        }
+        face->part = owner;
+    }
+    return owners;
+}
+
 static bool mesh_read_shadow_plane(lua_State *L, int idx, const cpu3d_vec_t *vertices,
-                                  mesh_face_t *faces, size_t count, mesh_shadow_plane_t *plane)
+                                  mesh_face_t *faces, size_t count, mesh_shadow_plane_t *plane,
+                                  const uint8_t *owners)
 {
     lua_pushliteral(L, "shadow_y");
     lua_rawget(L, idx);
@@ -411,7 +525,8 @@ static bool mesh_read_shadow_plane(lua_State *L, int idx, const cpu3d_vec_t *ver
         const cpu3d_vec_t a = vertices[face->index[0]];
         const cpu3d_vec_t b = vertices[face->index[1]];
         const cpu3d_vec_t c = vertices[face->index[2]];
-        if (face->normal.y <= 0 || a.y != height || b.y != height || c.y != height) {
+        if ((owners && owners[face->index[0]]) ||
+            face->normal.y <= 0 || a.y != height || b.y != height || c.y != height) {
             continue;
         }
         face->receives_shadow = true;
@@ -503,12 +618,15 @@ static int mesh_shadow_clip(const cpu3d_vec_t points[3], int16_t y, cpu3d_vec_t 
     return count;
 }
 
-static void mesh_bake_shadow(cpu3d_custom_mesh_t *mesh, uint8_t *coverage)
+static void mesh_bake_shadow(cpu3d_custom_mesh_t *mesh, uint8_t *coverage, const uint8_t *owners)
 {
     const mesh_shadow_plane_t *plane = &mesh->shadow_plane;
     memset(coverage, 0, MESH_SHADOW_WIDTH * MESH_SHADOW_HEIGHT);
     for (uint16_t i = 0; i < mesh->face_count; i++) {
         const mesh_face_t *face = &mesh->faces[i];
+        if (owners && owners[face->index[0]]) {
+            continue;
+        }
         const cpu3d_vec_t points[3] = {
             mesh->vertices[face->index[0]], mesh->vertices[face->index[1]], mesh->vertices[face->index[2]],
         };
@@ -554,6 +672,9 @@ static void cpu3d_mesh_destroy(cpu3d_custom_mesh_t *mesh)
         lv_image_cache_drop(mesh->image);
         lv_draw_buf_destroy(mesh->image);
     }
+    luat_heap_free(mesh->uv);
+    luat_heap_free(mesh->texture);
+    luat_heap_free(mesh->parts);
     luat_heap_free(mesh->shadow_mask);
     luat_heap_free(mesh->depth);
     luat_heap_free(mesh->raster_faces);
@@ -564,7 +685,8 @@ static void cpu3d_mesh_destroy(cpu3d_custom_mesh_t *mesh)
 }
 
 static cpu3d_custom_mesh_t *cpu3d_mesh_create(lua_State *L, int idx, uint16_t width, uint16_t height,
-                                            lv_color_t default_color)
+                                            lv_color_t default_color, uint8_t render_divisor,
+                                            bool tight_bounds)
 {
     idx = lua_absindex(L, idx);
     int stack_top = lua_gettop(L);
@@ -578,10 +700,31 @@ static cpu3d_custom_mesh_t *cpu3d_mesh_create(lua_State *L, int idx, uint16_t wi
     size_t face_bytes = face_count * sizeof(mesh_face_t);
     cpu3d_vec_t *vertices = lua_newuserdata(L, vertex_bytes);
     mesh_face_t *faces = lua_newuserdata(L, face_bytes);
-    mesh_read_vertices(L, vertex_array, vertices, vertex_count);
+    uint16_t tex_width = 0, tex_height = 0;
+    const char *texture = mesh_read_texture(L, idx, &tex_width, &tex_height);
+    size_t uv_bytes = vertex_count * sizeof(mesh_uv_t);
+    size_t tex_bytes = (size_t)tex_width * tex_height * 2;
+    mesh_uv_t *uv = texture ? lua_newuserdata(L, uv_bytes) : NULL;
+    mesh_read_vertices(L, vertex_array, vertices, vertex_count, uv, tex_width, tex_height);
     mesh_read_faces(L, face_array, faces, face_count, vertices, vertex_count, default_color);
+    for (size_t i = 0; i < face_count; ++i) {
+        mesh_face_t *face = &faces[i];
+        unsigned with_uv = 0;
+        if (uv) {
+            for (unsigned j = 0; j < 3; ++j) {
+                with_uv += uv[face->index[j]].u != UINT16_MAX;
+            }
+        }
+        if (with_uv != 0 && with_uv != 3) {
+            luaL_error(L, "cpu3d: textured triangles require UVs on all three vertices");
+        }
+        face->textured = with_uv == 3;
+    }
+    mesh_part_t parts[MESH_MAX_PARTS] = {0};
+    size_t part_count = 0;
+    const uint8_t *owners = mesh_read_parts(L, idx, parts, &part_count, vertex_count, faces, face_count);
     mesh_shadow_plane_t shadow_plane = {0};
-    bool has_shadow = mesh_read_shadow_plane(L, idx, vertices, faces, face_count, &shadow_plane);
+    bool has_shadow = mesh_read_shadow_plane(L, idx, vertices, faces, face_count, &shadow_plane, owners);
     uint8_t *coverage = has_shadow ? lua_newuserdata(L, MESH_SHADOW_WIDTH * MESH_SHADOW_HEIGHT) : NULL;
 
     cpu3d_custom_mesh_t *mesh = luat_heap_malloc(sizeof(*mesh));
@@ -596,8 +739,16 @@ static cpu3d_custom_mesh_t *cpu3d_mesh_create(lua_State *L, int idx, uint16_t wi
         if (has_shadow) {
             mesh->shadow_mask = luat_heap_malloc(MESH_SHADOW_WIDTH * MESH_SHADOW_HEIGHT);
         }
+        if (part_count) {
+            mesh->parts = luat_heap_malloc(part_count * sizeof(*parts));
+        }
+        if (texture) {
+            mesh->texture = luat_heap_malloc(tex_bytes);
+            mesh->uv = luat_heap_malloc(uv_bytes);
+        }
         if (!mesh->vertices || !mesh->faces || !mesh->projected || !mesh->raster_faces ||
-            !mesh->depth || !mesh->image || (has_shadow && !mesh->shadow_mask)) {
+            !mesh->depth || !mesh->image || (has_shadow && !mesh->shadow_mask) ||
+            (part_count && !mesh->parts) || (texture && (!mesh->texture || !mesh->uv))) {
             cpu3d_mesh_destroy(mesh);
             mesh = NULL;
         } else {
@@ -608,10 +759,22 @@ static cpu3d_custom_mesh_t *cpu3d_mesh_create(lua_State *L, int idx, uint16_t wi
             memset(mesh->image->data, 0, mesh->image->data_size);
             mesh->width = width;
             mesh->height = height;
+            mesh->render_divisor = render_divisor;
+            mesh->tight_bounds = tight_bounds;
+            if (texture) {
+                memcpy(mesh->texture, texture, tex_bytes);
+                memcpy(mesh->uv, uv, uv_bytes);
+                mesh->tex_width = tex_width;
+                mesh->tex_height = tex_height;
+            }
             mesh->dirty = true;
+            if (part_count) {
+                memcpy(mesh->parts, parts, part_count * sizeof(*parts));
+                mesh->part_count = (uint8_t)part_count;
+            }
             if (has_shadow) {
                 mesh->shadow_plane = shadow_plane;
-                mesh_bake_shadow(mesh, coverage);
+                mesh_bake_shadow(mesh, coverage, owners);
             }
         }
     }
@@ -675,19 +838,22 @@ static void mesh_prepare_faces(cpu3d_custom_mesh_t *mesh, const cpu3d_rotation_t
     for (uint16_t i = 0; i < mesh->face_count; i++) {
         const mesh_face_t *face = &mesh->faces[i];
         mesh_raster_face_t *raster = &mesh->raster_faces[i];
+        raster->y_max = -1;
+        if (face->part && mesh->parts[face->part - 1].hidden) {
+            continue;
+        }
         mesh_point_t a = mesh->projected[face->index[0]];
         mesh_point_t b = mesh->projected[face->index[1]];
         mesh_point_t c = mesh->projected[face->index[2]];
         int32_t area = mesh_edge(a, b, c.x, c.y);
-        raster->y_max = -1;
         if (area <= 0) {
             continue;
         }
 
         raster->x_min = LV_MAX(0, LV_MIN3(a.x, b.x, c.x));
-        raster->x_max = LV_MIN(mesh->width - 1, LV_MAX3(a.x, b.x, c.x));
+        raster->x_max = LV_MIN((int32_t)mesh->image->header.w - 1, LV_MAX3(a.x, b.x, c.x));
         raster->y_min = LV_MAX(0, LV_MIN3(a.y, b.y, c.y));
-        raster->y_max = LV_MIN(mesh->height - 1, LV_MAX3(a.y, b.y, c.y));
+        raster->y_max = LV_MIN((int32_t)mesh->image->header.h - 1, LV_MAX3(a.y, b.y, c.y));
         int32_t ab = b.depth - a.depth;
         int32_t ac = c.depth - a.depth;
         raster->depth_dx = (int32_t)((int64_t)(ab * (c.y - a.y) - ac * (b.y - a.y)) * MESH_DEPTH_FRAC / area);
@@ -698,7 +864,7 @@ static void mesh_prepare_faces(cpu3d_custom_mesh_t *mesh, const cpu3d_rotation_t
 }
 
 /* Interpolate shadow UV divided by Z, then undo the reciprocal at the pixel. */
-static mesh_varying_t mesh_shadow_varying(mesh_point_t a, mesh_point_t b, mesh_point_t c,
+static mesh_varying_t mesh_perspective_varying(mesh_point_t a, mesh_point_t b, mesh_point_t c,
                                          int32_t ua, int32_t ub, int32_t uc)
 {
     int32_t area = mesh_edge(a, b, c.x, c.y);
@@ -741,6 +907,20 @@ static uint16_t mesh_shadow_color(uint16_t color, const uint8_t *mask, int u, in
     return (uint16_t)((red << 11) | (green << 5) | blue);
 }
 
+static int32_t mesh_sample_coord(mesh_varying_t varying, int x, int y, uint16_t depth)
+{
+    int32_t uv_depth = (int32_t)((varying.a + varying.dx * x + varying.dy * y) / MESH_DEPTH_FRAC);
+    return (uv_depth + depth / 2) / depth;
+}
+
+static uint16_t mesh_texture_color(const cpu3d_custom_mesh_t *mesh, int u, int v)
+{
+    u = LV_CLAMP(0, u, mesh->tex_width - 1);
+    v = LV_CLAMP(0, v, mesh->tex_height - 1);
+    const uint8_t *pixel = mesh->texture + 2 * (v * mesh->tex_width + u);
+    return (uint16_t)(pixel[0] | (pixel[1] << 8));
+}
+
 static void mesh_fill_face(const cpu3d_custom_mesh_t *mesh, uint16_t index, int top, int bottom,
                            uint16_t *rgb, uint8_t *alpha, int stride)
 {
@@ -764,14 +944,23 @@ static void mesh_fill_face(const cpu3d_custom_mesh_t *mesh, uint16_t index, int 
         const cpu3d_vec_t pa = mesh->vertices[face->index[0]];
         const cpu3d_vec_t pb = mesh->vertices[face->index[1]];
         const cpu3d_vec_t pc = mesh->vertices[face->index[2]];
-        u = mesh_shadow_varying(a, b, c,
+        u = mesh_perspective_varying(a, b, c,
             mesh_shadow_coord(pa.x, plane->x_min, plane->x_max, MESH_SHADOW_WIDTH),
             mesh_shadow_coord(pb.x, plane->x_min, plane->x_max, MESH_SHADOW_WIDTH),
             mesh_shadow_coord(pc.x, plane->x_min, plane->x_max, MESH_SHADOW_WIDTH));
-        v = mesh_shadow_varying(a, b, c,
+        v = mesh_perspective_varying(a, b, c,
             mesh_shadow_coord(pa.z, plane->z_min, plane->z_max, MESH_SHADOW_HEIGHT),
             mesh_shadow_coord(pb.z, plane->z_min, plane->z_max, MESH_SHADOW_HEIGHT),
             mesh_shadow_coord(pc.z, plane->z_min, plane->z_max, MESH_SHADOW_HEIGHT));
+    }
+
+    mesh_varying_t tex_u = {0}, tex_v = {0};
+    if (face->textured) {
+        const mesh_uv_t ta = mesh->uv[face->index[0]];
+        const mesh_uv_t tb = mesh->uv[face->index[1]];
+        const mesh_uv_t tc = mesh->uv[face->index[2]];
+        tex_u = mesh_perspective_varying(a, b, c, ta.u, tb.u, tc.u);
+        tex_v = mesh_perspective_varying(a, b, c, ta.v, tb.v, tc.v);
     }
 
     for (int y = first_y; y <= last_y; y++) {
@@ -783,7 +972,7 @@ static void mesh_fill_face(const cpu3d_custom_mesh_t *mesh, uint16_t index, int 
         int64_t depth = a.depth * MESH_DEPTH_FRAC +
                         (int64_t)raster->depth_dx * (first_x - a.x) +
                         (int64_t)raster->depth_dy * (y - a.y);
-        uint16_t *row_depth = mesh->depth + (y - top) * mesh->width;
+        uint16_t *row_depth = mesh->depth + (y - top) * mesh->image->header.w;
         uint16_t *row_rgb = rgb + y * stride;
         uint8_t *row_alpha = alpha + y * stride;
         for (int x = first_x; x <= raster->x_max; x++) {
@@ -791,6 +980,11 @@ static void mesh_fill_face(const cpu3d_custom_mesh_t *mesh, uint16_t index, int 
                 uint16_t sample = (uint16_t)(depth / MESH_DEPTH_FRAC);
                 if (sample > row_depth[x]) {
                     uint16_t color = raster->color;
+                    if (face->textured) {
+                        color = mesh_texture_color(mesh,
+                            mesh_sample_coord(tex_u, x - a.x, y - a.y, sample),
+                            mesh_sample_coord(tex_v, x - a.x, y - a.y, sample));
+                    }
                     if (face->receives_shadow) {
                         int32_t u_depth = (int32_t)((row_u + u.dx * (x - a.x)) / MESH_DEPTH_FRAC);
                         int32_t v_depth = (int32_t)((row_v + v.dx * (x - a.x)) / MESH_DEPTH_FRAC);
@@ -819,7 +1013,7 @@ static void mesh_draw_edge(const cpu3d_custom_mesh_t *mesh, mesh_point_t a, mesh
     int sx = x < b.x ? 1 : -1, sy = y < b.y ? 1 : -1;
     int error = dx + dy;
     for (;;) {
-        if (x >= 0 && y >= 0 && x < mesh->width && y < mesh->height) {
+        if (x >= 0 && y >= 0 && x < (int32_t)mesh->image->header.w && y < (int32_t)mesh->image->header.h) {
             rgb[y * stride + x] = color;
             alpha[y * stride + x] = 255;
         }
@@ -832,8 +1026,7 @@ static void mesh_draw_edge(const cpu3d_custom_mesh_t *mesh, mesh_point_t a, mesh
     }
 }
 
-static void mesh_render(cpu3d_custom_mesh_t *mesh, const cpu3d_rotation_t *rotation,
-                        int32_t focal, bool wireframe)
+static void mesh_project(cpu3d_custom_mesh_t *mesh, const cpu3d_rotation_t *rotation, int32_t focal)
 {
     for (uint16_t i = 0; i < mesh->vertex_count; i++) {
         cpu3d_vec_t p = cpu3d_rotate(mesh->vertices[i], rotation);
@@ -845,13 +1038,77 @@ static void mesh_render(cpu3d_custom_mesh_t *mesh, const cpu3d_rotation_t *rotat
         };
     }
 
+}
+
+static lv_area_t mesh_projected_area(const cpu3d_custom_mesh_t *mesh)
+{
+    lv_area_t full = {.x2 = mesh->width - 1, .y2 = mesh->height - 1};
+    if (!mesh->tight_bounds) {
+        return full;
+    }
+
+    lv_area_t bounds = {.x1 = INT32_MAX, .y1 = INT32_MAX, .x2 = INT32_MIN, .y2 = INT32_MIN};
+    for (uint16_t i = 0; i < mesh->face_count; ++i) {
+        const mesh_face_t *face = &mesh->faces[i];
+        if (face->part && mesh->parts[face->part - 1].hidden) {
+            continue;
+        }
+        for (int j = 0; j < 3; ++j) {
+            mesh_point_t point = mesh->projected[face->index[j]];
+            bounds.x1 = LV_MIN(bounds.x1, point.x);
+            bounds.x2 = LV_MAX(bounds.x2, point.x);
+            bounds.y1 = LV_MIN(bounds.y1, point.y);
+            bounds.y2 = LV_MAX(bounds.y2, point.y);
+        }
+    }
+    bounds.x1 = LV_MAX(full.x1, bounds.x1);
+    bounds.y1 = LV_MAX(full.y1, bounds.y1);
+    bounds.x2 = LV_MIN(full.x2, bounds.x2);
+    bounds.y2 = LV_MIN(full.y2, bounds.y2);
+    if (bounds.x1 > bounds.x2 || bounds.y1 > bounds.y2) {
+        return (lv_area_t){0};
+    }
+
+    /* About 90% utilization: add roughly 2.7% of each dimension to each side. */
+    int32_t pad_x = LV_MAX(2, (lv_area_get_width(&bounds) + 18) / 37);
+    int32_t pad_y = LV_MAX(2, (lv_area_get_height(&bounds) + 18) / 37);
+    bounds.x1 = LV_MAX(full.x1, bounds.x1 - pad_x);
+    bounds.y1 = LV_MAX(full.y1, bounds.y1 - pad_y);
+    bounds.x2 = LV_MIN(full.x2, bounds.x2 + pad_x);
+    bounds.y2 = LV_MIN(full.y2, bounds.y2 + pad_y);
+    return bounds;
+}
+
+static void mesh_render(cpu3d_custom_mesh_t *mesh, const cpu3d_rotation_t *rotation,
+                        int32_t focal, bool wireframe)
+{
+    mesh_project(mesh, rotation, focal);
+    lv_area_t region = mesh_projected_area(mesh);
+    uint32_t w = (uint32_t)lv_area_get_width(&region);
+    uint32_t h = (uint32_t)lv_area_get_height(&region);
+    if (w != mesh->image->header.w || h != mesh->image->header.h) {
+        lv_image_cache_drop(mesh->image);
+        if (!lv_draw_buf_reshape(mesh->image, LV_COLOR_FORMAT_RGB565A8, w, h, LV_STRIDE_AUTO)) {
+            return;
+        }
+    }
+    mesh->render_area = region;
+    mesh->has_render_area = true;
+    for (uint16_t i = 0; i < mesh->vertex_count; ++i) {
+        mesh->projected[i].x -= (int16_t)region.x1;
+        mesh->projected[i].y -= (int16_t)region.y1;
+    }
+
     int stride = mesh->image->header.stride / 2;
     uint16_t *rgb = (uint16_t *)mesh->image->data;
-    uint8_t *alpha = mesh->image->data + mesh->image->header.stride * mesh->height;
-    memset(alpha, 0, stride * mesh->height);
+    uint8_t *alpha = mesh->image->data + mesh->image->header.stride * h;
+    memset(alpha, 0, stride * h);
     if (wireframe) {
         for (uint16_t i = 0; i < mesh->face_count; i++) {
             const mesh_face_t *face = &mesh->faces[i];
+            if (face->part && mesh->parts[face->part - 1].hidden) {
+                continue;
+            }
             uint16_t color = lv_color_to_u16(face->color);
             for (int j = 0; j < 3; j++) {
                 mesh_draw_edge(mesh, mesh->projected[face->index[j]],
@@ -861,9 +1118,9 @@ static void mesh_render(cpu3d_custom_mesh_t *mesh, const cpu3d_rotation_t *rotat
     } else {
         mesh_prepare_faces(mesh, rotation);
         /* One strip of inverse depth suffices for correct occlusion across parts. */
-        for (int top = 0; top < mesh->height; top += MESH_STRIP_ROWS) {
-            int bottom = LV_MIN(mesh->height, top + MESH_STRIP_ROWS) - 1;
-            memset(mesh->depth, 0, (bottom - top + 1) * mesh->width * sizeof(*mesh->depth));
+        for (int top = 0; top < (int)h; top += MESH_STRIP_ROWS) {
+            int bottom = LV_MIN((int)h, top + MESH_STRIP_ROWS) - 1;
+            memset(mesh->depth, 0, (bottom - top + 1) * w * sizeof(*mesh->depth));
             for (uint16_t i = 0; i < mesh->face_count; i++) {
                 mesh_fill_face(mesh, i, top, bottom, rgb, alpha, stride);
             }
@@ -877,22 +1134,30 @@ static void cpu3d_mesh_draw(cpu3d_custom_mesh_t *mesh, lv_layer_t *layer, const 
                        const cpu3d_rotation_t *rotation, int32_t focal, bool wireframe)
 {
     if (mesh->dirty) {
-        mesh_render(mesh, rotation, focal, wireframe);
+        mesh_render(mesh, rotation, focal / mesh->render_divisor, wireframe);
     }
     lv_draw_image_dsc_t image;
     lv_draw_image_dsc_init(&image);
     image.src = mesh->image;
-    lv_area_t coords = *area;
-    coords.x2 = coords.x1 + mesh->width - 1;
-    coords.y2 = coords.y1 + mesh->height - 1;
+    if (mesh->render_divisor > 1) {
+        image.scale_x = LV_SCALE_NONE * mesh->render_divisor;
+        image.scale_y = image.scale_x;
+        image.antialias = false;
+    }
+    lv_area_t coords;
+    coords.x1 = area->x1 + mesh->render_area.x1 * mesh->render_divisor;
+    coords.y1 = area->y1 + mesh->render_area.y1 * mesh->render_divisor;
+    coords.x2 = coords.x1 + mesh->image->header.w - 1;
+    coords.y2 = coords.y1 + mesh->image->header.h - 1;
     lv_draw_image(layer, &image, &coords);
 }
 
-static void cpu3d_mesh_invalidate(cpu3d_custom_mesh_t *mesh)
+static cpu3d_rotation_t cpu3d_rotation(const cpu3d_data_t *data)
 {
-    if (mesh != NULL) {
-        mesh->dirty = true;
-    }
+    return (cpu3d_rotation_t){
+        lv_trigo_sin(data->pitch), lv_trigo_cos(data->pitch),
+        lv_trigo_sin(data->yaw), lv_trigo_cos(data->yaw),
+    };
 }
 
 /* LVGL widget and its input handling. */
@@ -914,10 +1179,7 @@ static void cpu3d_draw(lv_event_t *event)
     int32_t focal = LV_MIN(span, CPU3D_MAX_SPAN) * data->zoom / 100;
     int32_t cx = area.x1 + (lv_area_get_width(&area) - 1) / 2;
     int32_t cy = area.y1 + (lv_area_get_height(&area) - 1) / 2;
-    cpu3d_rotation_t r = {
-        lv_trigo_sin(data->pitch), lv_trigo_cos(data->pitch),
-        lv_trigo_sin(data->yaw), lv_trigo_cos(data->yaw),
-    };
+    cpu3d_rotation_t r = cpu3d_rotation(data);
     if (data->custom_mesh != NULL) {
         cpu3d_mesh_draw(data->custom_mesh, layer, &area, &r, focal, data->wireframe);
         return;
@@ -936,35 +1198,95 @@ static void cpu3d_draw(lv_event_t *event)
     }
 }
 
+static void cpu3d_anchor_drag(cpu3d_data_t *data)
+{
+    data->drag_start = data->point[0];
+    data->drag_pitch = data->pitch > 180 ? (int16_t)(data->pitch - 360) : (int16_t)data->pitch;
+    data->drag_yaw = data->yaw;
+}
+
+static uint32_t cpu3d_pinch_distance(const cpu3d_data_t *data)
+{
+    int64_t dx = (int64_t)data->point[1].x - data->point[0].x;
+    int64_t dy = (int64_t)data->point[1].y - data->point[0].y;
+    dx = LV_CLAMP(-INT16_MAX, dx, INT16_MAX);
+    dy = LV_CLAMP(-INT16_MAX, dy, INT16_MAX);
+    uint32_t square = (uint32_t)(dx * dx + dy * dy);
+    return (uint32_t)lv_sqrt32(square);
+}
+
+static void cpu3d_apply_pointer(lv_obj_t *obj, cpu3d_data_t *data)
+{
+    if (data->pointer[1]) {
+        uint32_t distance = cpu3d_pinch_distance(data);
+        if (data->pinch_distance < CPU3D_PINCH_MIN_DISTANCE) {
+            if (distance >= CPU3D_PINCH_MIN_DISTANCE) {
+                data->pinch_distance = distance;
+                data->pinch_start_zoom = data->zoom;
+            }
+            return;
+        }
+
+        int32_t zoom = (data->pinch_start_zoom * distance + data->pinch_distance / 2) /
+                       data->pinch_distance;
+        airui_cpu3d_set_zoom(obj, LV_CLAMP(CPU3D_MIN_ZOOM, zoom, CPU3D_MAX_ZOOM));
+        return;
+    }
+
+    if (data->draggable) {
+        int32_t dx = data->point[0].x - data->drag_start.x;
+        int32_t dy = data->point[0].y - data->drag_start.y;
+        int32_t pitch = LV_CLAMP(-82, data->drag_pitch - dy / 2, 82);
+        airui_cpu3d_set_rotation(obj, pitch, data->drag_yaw + dx / 2);
+    }
+}
+
 static void cpu3d_press(lv_event_t *event)
 {
     lv_obj_t *obj = lv_event_get_current_target(event);
     cpu3d_data_t *data = cpu3d_data(obj);
     lv_event_code_t code = lv_event_get_code(event);
-    if (code == LV_EVENT_PRESS_LOST) {
-        data->dragging = false;
-        return;
-    }
     lv_indev_t *indev = lv_event_get_indev(event);
     if (indev == NULL || lv_indev_get_type(indev) != LV_INDEV_TYPE_POINTER) {
         return;
     }
-    lv_point_t point;
-    lv_indev_get_point(indev, &point);
+
+    int slot = data->pointer[0] == indev ? 0 : (data->pointer[1] == indev ? 1 : -1);
     if (code == LV_EVENT_PRESSED) {
-        data->drag_start = point;
-        data->drag_pitch = data->pitch > 180 ? (int16_t)(data->pitch - 360) : (int16_t)data->pitch;
-        data->drag_yaw = data->yaw;
-        data->dragging = true;
-    } else if (data->dragging) {
-        int32_t dx = point.x - data->drag_start.x;
-        int32_t dy = point.y - data->drag_start.y;
-        if (dx != 0 || dy != 0) {
-            int32_t pitch = LV_CLAMP(-82, data->drag_pitch - dy / 2, 82);
-            airui_cpu3d_set_rotation(obj, pitch, data->drag_yaw + dx / 2);
+        if (slot >= 0 || data->pointer[1]) {
+            return;
         }
-        if (code == LV_EVENT_RELEASED) {
-            data->dragging = false;
+        slot = data->pointer[0] ? 1 : 0;
+        if (slot == 1 && !data->pinch_zoom) {
+            return;
+        }
+        data->pointer[slot] = indev;
+        lv_indev_get_point(indev, &data->point[slot]);
+        if (slot == 0) {
+            cpu3d_anchor_drag(data);
+        } else {
+            data->pinch_distance = cpu3d_pinch_distance(data);
+            data->pinch_start_zoom = data->zoom;
+        }
+        return;
+    }
+
+    if (slot < 0) {
+        return;
+    }
+    if (code == LV_EVENT_PRESSING || (code == LV_EVENT_RELEASED && !data->pointer[1])) {
+        lv_indev_get_point(indev, &data->point[slot]);
+        cpu3d_apply_pointer(obj, data);
+    }
+    if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        if (slot == 0) {
+            data->pointer[0] = data->pointer[1];
+            data->point[0] = data->point[1];
+        }
+        data->pointer[1] = NULL;
+        data->pinch_distance = 0;
+        if (data->pointer[0]) {
+            cpu3d_anchor_drag(data);
         }
     }
 }
@@ -978,7 +1300,32 @@ static void cpu3d_release(void *ptr)
 
 static void cpu3d_invalidate(lv_obj_t *obj, cpu3d_data_t *data)
 {
-    cpu3d_mesh_invalidate(data->custom_mesh);
+    cpu3d_custom_mesh_t *mesh = data->custom_mesh;
+    if (mesh) {
+        mesh->dirty = true;
+        if (mesh->tight_bounds && mesh->has_render_area) {
+            lv_area_t area;
+            lv_obj_get_content_coords(obj, &area);
+            int32_t span = LV_MIN(lv_area_get_width(&area), lv_area_get_height(&area));
+            if (span >= 8) {
+                cpu3d_rotation_t r = cpu3d_rotation(data);
+                int32_t focal = (LV_MIN(span, CPU3D_MAX_SPAN) * data->zoom / 100) / mesh->render_divisor;
+                mesh_project(mesh, &r, focal);
+                lv_area_t next = mesh_projected_area(mesh);
+                const lv_area_t *old = &mesh->render_area;
+                int32_t scale = mesh->render_divisor;
+                /* Include the old footprint to erase it and the new one to paint it. */
+                lv_area_t dirty = {
+                    .x1 = area.x1 + scale * LV_MIN(old->x1, next.x1),
+                    .y1 = area.y1 + scale * LV_MIN(old->y1, next.y1),
+                    .x2 = area.x1 + scale * (LV_MAX(old->x2, next.x2) + 1) - 1,
+                    .y2 = area.y1 + scale * (LV_MAX(old->y2, next.y2) + 1) - 1,
+                };
+                lv_obj_invalidate_area(obj, &dirty);
+                return;
+            }
+        }
+    }
     lv_obj_invalidate(obj);
 }
 
@@ -1002,6 +1349,7 @@ lv_obj_t *airui_cpu3d_create_from_config(airui_ctx_t *ctx, void *vm, int idx)
     }
 
     bool draggable = airui_marshal_bool(L, idx, "draggable", false);
+    bool pinch_zoom = airui_marshal_bool(L, idx, "pinch_zoom", false);
     cpu3d_data_t config = {
         .color = lv_color_hex(0x36bdf8),
         .pitch = cpu3d_angle(airui_marshal_integer(L, idx, "pitch", 20)),
@@ -1017,7 +1365,14 @@ lv_obj_t *airui_cpu3d_create_from_config(airui_ctx_t *ctx, void *vm, int idx)
             luaL_error(L, "cpu3d: mesh viewport must be at most 768x768");
             return NULL;
         }
-        config.custom_mesh = cpu3d_mesh_create(L, -1, (uint16_t)w, (uint16_t)h, config.color);
+        int divisor = airui_marshal_integer(L, idx, "render_divisor", 1);
+        if (divisor != 1 && (divisor != 2 || w % 2 || h % 2 || w < 16 || h < 16)) {
+            luaL_error(L, "cpu3d: render_divisor must be 1 or 2 with an even viewport of at least 16x16");
+            return NULL;
+        }
+        bool tight_bounds = airui_marshal_bool(L, idx, "tight_bounds", false);
+        config.custom_mesh = cpu3d_mesh_create(L, -1, (uint16_t)(w / divisor), (uint16_t)(h / divisor),
+                                               config.color, (uint8_t)divisor, tight_bounds);
         if (config.custom_mesh == NULL) {
             lua_pop(L, 1);
             return NULL;
@@ -1053,6 +1408,8 @@ lv_obj_t *airui_cpu3d_create_from_config(airui_ctx_t *ctx, void *vm, int idx)
         return NULL;
     }
     *data = config;
+    data->draggable = draggable;
+    data->pinch_zoom = pinch_zoom;
     airui_component_meta_set_user_data(meta, data, cpu3d_release);
 
     lv_obj_remove_style_all(obj);
@@ -1061,7 +1418,7 @@ lv_obj_t *airui_cpu3d_create_from_config(airui_ctx_t *ctx, void *vm, int idx)
     lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(obj, LV_OBJ_FLAG_IGNORE_LAYOUT);
     lv_obj_add_event_cb(obj, cpu3d_draw, LV_EVENT_DRAW_MAIN, NULL);
-    if (draggable) {
+    if (draggable || pinch_zoom) {
         lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_PRESS_LOCK);
         lv_obj_add_event_cb(obj, cpu3d_press, LV_EVENT_PRESSED, NULL);
         lv_obj_add_event_cb(obj, cpu3d_press, LV_EVENT_PRESSING, NULL);
@@ -1091,6 +1448,60 @@ int airui_cpu3d_set_zoom(lv_obj_t *obj, int32_t zoom)
     cpu3d_data_t *data = cpu3d_data(obj);
     if (data->zoom != zoom) {
         data->zoom = (uint8_t)zoom;
+        cpu3d_invalidate(obj, data);
+    }
+    return AIRUI_OK;
+}
+
+int airui_cpu3d_get_zoom(lv_obj_t *obj)
+{
+    return cpu3d_data(obj)->zoom;
+}
+
+int airui_cpu3d_set_part_offset(lv_obj_t *obj, int32_t index, int32_t x, int32_t y, int32_t z)
+{
+    cpu3d_data_t *data = cpu3d_data(obj);
+    cpu3d_custom_mesh_t *mesh = data->custom_mesh;
+    const int32_t limit = 2 * MESH_RADIUS;
+    if (!mesh || index < 1 || index > mesh->part_count ||
+        x < -limit || x > limit || y < -limit || y > limit || z < -limit || z > limit) {
+        return AIRUI_ERR_INVALID_PARAM;
+    }
+    mesh_part_t *part = &mesh->parts[index - 1];
+    int32_t dx = x - part->offset.x, dy = y - part->offset.y, dz = z - part->offset.z;
+    if (dx == 0 && dy == 0 && dz == 0) {
+        return AIRUI_OK;
+    }
+
+    /* Check the entire part before changing any vertices. */
+    for (uint16_t i = part->first; i <= part->last; ++i) {
+        const cpu3d_vec_t *v = &mesh->vertices[i];
+        int32_t nx = v->x + dx, ny = v->y + dy, nz = v->z + dz;
+        if (nx * nx + ny * ny + nz * nz > MESH_RADIUS * MESH_RADIUS) {
+            return AIRUI_ERR_INVALID_PARAM;
+        }
+    }
+    for (uint16_t i = part->first; i <= part->last; ++i) {
+        mesh->vertices[i].x += (int16_t)dx;
+        mesh->vertices[i].y += (int16_t)dy;
+        mesh->vertices[i].z += (int16_t)dz;
+    }
+    part->offset = (cpu3d_vec_t){(int16_t)x, (int16_t)y, (int16_t)z};
+    cpu3d_invalidate(obj, data);
+    return AIRUI_OK;
+}
+
+int airui_cpu3d_set_part_visible(lv_obj_t *obj, int32_t index, bool visible)
+{
+    cpu3d_data_t *data = cpu3d_data(obj);
+    cpu3d_custom_mesh_t *mesh = data->custom_mesh;
+    if (!mesh || index < 1 || index > mesh->part_count) {
+        return AIRUI_ERR_INVALID_PARAM;
+    }
+    mesh_part_t *part = &mesh->parts[index - 1];
+    bool hidden = !visible;
+    if (part->hidden != hidden) {
+        part->hidden = hidden;
         cpu3d_invalidate(obj, data);
     }
     return AIRUI_OK;

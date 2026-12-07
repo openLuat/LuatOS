@@ -43,6 +43,7 @@ typedef struct {
 typedef struct {
     struct luat_audio_request_block *request;        /**< 音频请求块 */
     void *user_data;                                /**< 用户数据指针 */
+    luat_audio_dsp_t dsp;                           /**< 和request使用同一种DSP，但是有自己独立上下文，和request解耦 */
     luat_audio_data_codec_t codec;          /**< 关联的播放编解码器实例 */
     uint8_t *temp_buff;                         /**< 临时缓冲区*/
     union {

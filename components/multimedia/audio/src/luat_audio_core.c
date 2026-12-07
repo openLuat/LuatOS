@@ -275,7 +275,7 @@ static int _audio_extern_source_tts_output_callback(void *data, uint32_t param, 
 			return -1;
 		}
 		if (source->resample_ctx) {
-			ret = source->request->dsp.opts->resample(&source->request->dsp,
+			ret = source->dsp.opts->resample(&source->dsp,
 				&source->codec.common_param, source->resample_ctx,
 				(uint32_t *)data, param / source->codec.common_param.data_align,
 				(uint32_t *)source->resample_output_temp_buffer.data, source->resample_output_temp_buffer.max_len / source->codec.common_param.data_align,

@@ -1,3 +1,5 @@
+#include "luat_audio_define.h"
+#include "luat_audio_dsp.h"
 #include "luat_base.h"
 #include "luat_audio_core.h"
 #include "luat_common_api.h"
@@ -85,12 +87,19 @@ int luat_audio_extern_source_check(luat_audio_extern_source_t *source, luat_audi
         if (dsp && dsp->opts && dsp->opts->resample) {
             LLOGC(luat_audio_debug_flag, "use dsp resample %u -> %u", source->codec.common_param.sample_rate, check_codec->common_param.sample_rate);
             uint32_t resample_rate = (check_codec->common_param.sample_rate / source->codec.common_param.sample_rate) + 1;
+            memset(&source->dsp, 0, sizeof(luat_audio_dsp_t));
+            int ret = luat_audio_dsp_bind(&source->dsp, dsp->opts);
+            if (ret) {
+                LLOGE("source dsp bind failed");
+                return ret;
+            }
+            LLOGC(luat_audio_debug_flag, "source dsp bind ok!");
             luat_buffer_reinit(&source->resample_output_temp_buffer, resample_rate * source->decode_output_temp_buffer.max_len);
             if (!source->resample_output_temp_buffer.data) {
                 LLOGE("resample_output_temp_buffer create failed");
                 return -LUAT_ERROR_NO_MEMORY;
             }
-            source->resample_ctx = dsp->opts->create_resample_ctx(dsp, &source->codec.common_param, &check_codec->common_param, LUAT_AUDIO_RESAMPLE_DEFAULT_QUALITY);
+            source->resample_ctx = source->dsp.opts->create_resample_ctx(&source->dsp, &source->codec.common_param, &check_codec->common_param, LUAT_AUDIO_RESAMPLE_DEFAULT_QUALITY);
             if (!source->resample_ctx) {
                 LLOGE("create_resample_ctx failed");
                 return -LUAT_ERROR_PERMISSION_DENIED;
@@ -168,7 +177,7 @@ int luat_audio_extern_source_decode(luat_audio_extern_source_t *source)
         //LLOGC(luat_audio_debug_flag, "decode once after, temp output pos %u, is_input_end %d, is_file_end %d, input_fifo %u", source->decode_output_temp_buffer.pos, source->is_input_end, is_file_end, luat_fifo_check_used_space(source->decode_input_fifo));
         if (source->decode_output_temp_buffer.pos) {
             if (source->resample_ctx){
-                ret = source->request->dsp.opts->resample(&source->request->dsp, 
+                ret = source->dsp.opts->resample(&source->dsp, 
                     &source->codec.common_param, source->resample_ctx,
                     (uint32_t *)source->decode_output_temp_buffer.data, source->decode_output_temp_buffer.pos / source->codec.common_param.data_align, 
                     (uint32_t *)source->resample_output_temp_buffer.data, source->resample_output_temp_buffer.max_len / source->codec.common_param.data_align,
@@ -300,7 +309,7 @@ void luat_audio_extern_source_deinit(luat_audio_extern_source_t *source)
     luat_buffer_deinit(&source->decode_output_temp_buffer);
     luat_buffer_deinit(&source->resample_output_temp_buffer);
     if (source->resample_ctx) {
-        source->request->dsp.opts->destroy_resample_ctx(&source->request->dsp, source->resample_ctx);
+        source->dsp.opts->destroy_resample_ctx(&source->dsp, source->resample_ctx); //check失败后不能用request的dsp
     }
     source->resample_ctx = NULL;
     luat_fifo_destroy(source->decode_input_fifo);
@@ -314,6 +323,7 @@ void luat_audio_extern_source_deinit(luat_audio_extern_source_t *source)
     }
     luat_heap_free(source->temp_buff);
     luat_audio_data_codec_unbind(&source->codec);
+    luat_audio_dsp_unbind(&source->dsp);
     LLOGC(luat_audio_debug_flag, "extern source %p deinit done", source);
 }
 

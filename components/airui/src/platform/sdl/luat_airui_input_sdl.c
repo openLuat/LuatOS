@@ -38,8 +38,18 @@ typedef struct {
     int16_t last_x;
     int16_t last_y;
     bool left_button_down;
+    bool touch_mouse;
     bool pending_release;
 } sdl_input_data_t;
+
+typedef struct {
+    SDL_TouchID touch_id;
+    SDL_FingerID finger_id;
+    lv_point_t point;
+    bool pressed;
+} sdl_finger_t;
+
+static sdl_finger_t g_fingers[AIRUI_SDL_FINGER_SLOTS];
 
 /** 按键队列大小 */
 #define AIRUI_KEYPAD_QUEUE_SIZE 32
@@ -110,6 +120,57 @@ static void sdl_input_preview_to_native(airui_ctx_t *ctx, int32_t *x, int32_t *y
         default:
             break;
     }
+}
+
+static void sdl_release_fingers(void)
+{
+    for (size_t i = 0; i < AIRUI_SDL_FINGER_SLOTS; ++i) {
+        g_fingers[i].pressed = false;
+    }
+}
+
+static void sdl_input_finger(airui_ctx_t *ctx, const SDL_TouchFingerEvent *event)
+{
+    sdl_finger_t *finger = NULL;
+    sdl_finger_t *free_slot = NULL;
+    for (size_t i = 0; i < AIRUI_SDL_FINGER_SLOTS; ++i) {
+        sdl_finger_t *candidate = &g_fingers[i];
+        if (candidate->pressed && candidate->touch_id == event->touchId &&
+            candidate->finger_id == event->fingerId) {
+            finger = candidate;
+            break;
+        }
+        if (!candidate->pressed && !free_slot) {
+            free_slot = candidate;
+        }
+    }
+    if (!finger && event->type == SDL_FINGERDOWN) {
+        finger = free_slot;
+    }
+    if (!finger) {
+        return;
+    }
+    if (event->type == SDL_FINGERUP) {
+        finger->pressed = false;
+        return;
+    }
+    if (!(event->x >= 0.0f && event->x <= 1.0f && event->y >= 0.0f && event->y <= 1.0f)) {
+        return;
+    }
+
+    uint16_t preview_w, preview_h;
+    sdl_input_get_preview_size(ctx, &preview_w, &preview_h);
+    if (preview_w == 0 || preview_h == 0) {
+        return;
+    }
+    int32_t x = LV_MIN((int32_t)(event->x * preview_w), preview_w - 1);
+    int32_t y = LV_MIN((int32_t)(event->y * preview_h), preview_h - 1);
+    sdl_input_preview_to_native(ctx, &x, &y);
+    finger->point.x = LV_CLAMP(0, x, ctx->native_width - 1);
+    finger->point.y = LV_CLAMP(0, y, ctx->native_height - 1);
+    finger->touch_id = event->touchId;
+    finger->finger_id = event->fingerId;
+    finger->pressed = true;
 }
 
 /** SDL2 按键映射配置 */
@@ -613,9 +674,16 @@ static void sdl_input_pump_events_passive(LUAT_RT_CB_PARAM)
  */
 static bool sdl_input_read_pointer(airui_ctx_t *ctx, lv_indev_t *indev, lv_indev_data_t *data)
 {
-    (void)indev;  // SDL 单鼠标，不需要区分 indev
     if (ctx == NULL || ctx->platform_data == NULL || data == NULL) {
         return false;
+    }
+
+    const airui_indev_udata_t *ud = lv_indev_get_user_data(indev);
+    if (ud && ud->slot > 0 && ud->slot <= AIRUI_SDL_FINGER_SLOTS) {
+        const sdl_finger_t *finger = &g_fingers[ud->slot - 1];
+        data->point = finger->point;
+        data->state = finger->pressed ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+        return finger->pressed;
     }
     
     /* platform_data 是显示驱动的 sdl_display_data_t，定义在 luat_airui_display_sdl_priv.h。 */
@@ -649,13 +717,22 @@ static bool sdl_input_read_pointer(airui_ctx_t *ctx, lv_indev_t *indev, lv_indev
 
     luat_pcsim_host_poll();
     while (SDL_PollEvent(&event)) {
-        if (event.type == SDL_MOUSEMOTION) {
+        if (event.type == SDL_FINGERDOWN || event.type == SDL_FINGERMOTION || event.type == SDL_FINGERUP) {
+            if (window == NULL || event.tfinger.windowID == 0 ||
+                event.tfinger.windowID == SDL_GetWindowID(window)) {
+                sdl_input_finger(ctx, &event.tfinger);
+            }
+        } else if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST &&
+                   window && event.window.windowID == SDL_GetWindowID(window)) {
+            sdl_release_fingers();
+        } else if (event.type == SDL_MOUSEMOTION) {
             sdl_x = event.motion.x;
             sdl_y = event.motion.y;
             has_event = true;
         } else if (event.type == SDL_MOUSEBUTTONDOWN) {
             if (event.button.button == SDL_BUTTON_LEFT) {
                 input_data.left_button_down = true;
+                input_data.touch_mouse = event.button.which == SDL_TOUCH_MOUSEID;
                 mouse_down_event = true;
                 sdl_x = event.button.x;
                 sdl_y = event.button.y;
@@ -768,7 +845,10 @@ static bool sdl_input_read_pointer(airui_ctx_t *ctx, lv_indev_t *indev, lv_indev
 
     data->point.x = input_data.last_x;
     data->point.y = input_data.last_y;
-    data->state = input_data.left_button_down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    /* Keep the Lua mouse-touch notification, but SDL's synthetic mouse must
+     * not duplicate the finger press already delivered by the touch slots. */
+    data->state = input_data.left_button_down && !input_data.touch_mouse ?
+                  LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
     airui_sdl_notify_touch_state(ctx, input_data.left_button_down, mouse_down_event, mouse_up_event,
                                  data->point.x, data->point.y);
     
@@ -813,6 +893,7 @@ static void sdl_input_calibration(airui_ctx_t *ctx, int16_t *x, int16_t *y)
 static int sdl_input_suspend(airui_ctx_t *ctx, airui_sleep_mode_t mode)
 {
     (void)ctx;
+    sdl_release_fingers();
 
     if (mode != AIRUI_SLEEP_MODE_DEEP) {
         return AIRUI_OK;
@@ -985,6 +1066,8 @@ int airui_platform_sdl2_input_init(airui_ctx_t *ctx)
         return AIRUI_ERR_INVALID_PARAM;
     }
     
+    memset(g_fingers, 0, sizeof(g_fingers));
+
     sdl_input_data_t *input_data = malloc(sizeof(sdl_input_data_t));
     if (input_data == NULL) {
         return AIRUI_ERR_NO_MEM;

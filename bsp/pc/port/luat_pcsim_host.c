@@ -429,6 +429,33 @@ int luat_pcsim_host_inject_pointer(const char *type, int x, int y, const char *b
     return 0;
 }
 
+int luat_pcsim_host_inject_touch(const char *type, int contact, int x, int y)
+{
+    if (type == NULL || contact < 0 || contact > 1 || s_window == NULL ||
+        s_native_w <= 0 || s_native_h <= 0) {
+        return -1;
+    }
+
+    SDL_Event event;
+    memset(&event, 0, sizeof(event));
+    if (strcmp(type, "down") == 0) {
+        event.type = SDL_FINGERDOWN;
+    } else if (strcmp(type, "move") == 0) {
+        event.type = SDL_FINGERMOTION;
+    } else if (strcmp(type, "up") == 0) {
+        event.type = SDL_FINGERUP;
+    } else {
+        return -1;
+    }
+
+    event.tfinger.touchId = (SDL_TouchID)-2;
+    event.tfinger.fingerId = (SDL_FingerID)contact + 1;
+    event.tfinger.x = (float)clamp_coord(x, s_native_w) / s_native_w;
+    event.tfinger.y = (float)clamp_coord(y, s_native_h) / s_native_h;
+    event.tfinger.windowID = SDL_GetWindowID(s_window);
+    return SDL_PushEvent(&event) == 1 ? 0 : -1;
+}
+
 static SDL_Keycode map_key_name(const char *name)
 {
     if (name == NULL || name[0] == 0) {

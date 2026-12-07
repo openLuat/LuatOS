@@ -15,7 +15,9 @@ local function test_cpu3d()
     local pyramid = assert(airui.cpu3d({
         parent = parent, model = "pyramid", wireframe = true, x = 145, y = 30, w = 130, h = 150,
     }))
-    assert(not pcall(cube.set_zoom, cube, 101))
+    cube:set_zoom(200)
+    assert(cube:get_zoom() == 200)
+    assert(not pcall(cube.set_zoom, cube, 201))
     assert(not pcall(cube.set_rotation, cube, 20.5, 0))
     local mesh = {
         vertices = {{-220,-175,0}, {220,-175,0}, {0,180,-40}},

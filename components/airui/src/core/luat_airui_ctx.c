@@ -546,9 +546,9 @@ int airui_init(airui_ctx_t *ctx, uint16_t width, uint16_t height, lv_color_forma
     }
     
     // 创建多个指针输入设备（多点触控支持）
-    // 默认创建 2 个；SDL 平台仅需 1 个
+    // SDL 平台使用一个鼠标槽和两个触摸槽。
 #ifdef LUAT_USE_AIRUI_SDL2
-    ctx->indev_ptr_count = 1;
+    ctx->indev_ptr_count = 1U + AIRUI_SDL_FINGER_SLOTS;
 #else
     ctx->indev_ptr_count = 2;
 #if defined(LUAT_USE_INPUT) && defined(LUAT_USE_AIRUI_LUATOS)

@@ -780,6 +780,9 @@ int airui_shape_set_hidden(lv_obj_t *shape, bool hidden);
 lv_obj_t *airui_cpu3d_create_from_config(airui_ctx_t *ctx, void *L, int idx);
 void airui_cpu3d_set_rotation(lv_obj_t *obj, int32_t pitch, int32_t yaw);
 int airui_cpu3d_set_zoom(lv_obj_t *obj, int32_t zoom);
+int airui_cpu3d_get_zoom(lv_obj_t *obj);
+int airui_cpu3d_set_part_offset(lv_obj_t *obj, int32_t index, int32_t x, int32_t y, int32_t z);
+int airui_cpu3d_set_part_visible(lv_obj_t *obj, int32_t index, bool visible);
 void airui_cpu3d_set_wireframe(lv_obj_t *obj, bool enabled);
 #endif
 

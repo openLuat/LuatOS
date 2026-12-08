@@ -194,16 +194,21 @@ static void handle_pointer(pcsim_sock_t sock, cJSON *id, cJSON *params)
         reply_error(sock, id, -32001, "not ready");
         return;
     }
-    rc = luat_pcsim_host_inject_pointer(
-        type,
-        json_int(params, "x", 0),
-        json_int(params, "y", 0),
-        button,
-        json_int(params, "fromX", 0),
-        json_int(params, "fromY", 0),
-        json_int(params, "dx", 0),
-        json_int(params, "dy", 0)
-    );
+    if (cJSON_GetObjectItemCaseSensitive(params, "contact") != NULL) {
+        rc = luat_pcsim_host_inject_touch(type, json_int(params, "contact", -1),
+                                         json_int(params, "x", 0), json_int(params, "y", 0));
+    } else {
+        rc = luat_pcsim_host_inject_pointer(
+            type,
+            json_int(params, "x", 0),
+            json_int(params, "y", 0),
+            button,
+            json_int(params, "fromX", 0),
+            json_int(params, "fromY", 0),
+            json_int(params, "dx", 0),
+            json_int(params, "dy", 0)
+        );
+    }
     if (rc != 0) {
         reply_error(sock, id, -32602, "invalid pointer params");
         return;

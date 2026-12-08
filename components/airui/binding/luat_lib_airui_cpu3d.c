@@ -28,12 +28,19 @@
  * 整数顶点应位于以原点为中心、半径 445 的球内；面顶点索引从 1 开始，
  * 从物体外侧看按逆时针排列，可指定 0xRRGGBB 面色。
  * material 可设为 "matte"、"plastic" 或 "metal"，省略时沿用原着色。
- * model.shadow_y 可设为接收阴影的水平面高度（整数），该高度需有朝上的面。
+ * model.parts 可选，最多 16 个可移动部件，每个为 {first,last}，顶点下标从 1 开始，
+ * 范围不得重叠，三角形不得跨部件。未归入部件的顶点保持静止。
+ * model.shadow_y 可设为静态阴影接收面的水平高度（整数），该高度需有朝上的静态面。
  * 自定义网格最多 1024 顶点和 2048 三角形，视口宽高最多 768。
+ * model.texture 可设为 {width,height,rgb565}（小端 RGB565 字符串，最大 256×256）。
+ * 带贴图的顶点为 {x,y,z,u,v}，u/v 为从 0 开始的像素坐标。
+ * @int config.render_divisor 自定义网格的内部渲染缩小倍数，默认 1，可设 2。
+ * @bool config.tight_bounds 自定义网格按投影范围局部绘制，默认 false，保持投影尺寸。
  * @bool config.draggable true 可用鼠标或触摸旋转，默认 false
+ * @bool config.pinch_zoom true 可用双指缩放，默认 false
  * @int config.pitch 绕 X 轴旋转角度（整数度），默认 20
  * @int config.yaw 绕 Y 轴旋转角度（整数度），默认 30；先 yaw 再 pitch
- * @int config.zoom 缩放百分比，25..100，默认 85
+ * @int config.zoom 缩放百分比，25..200，默认 85
  * @int config.color 物体底色 0xRRGGBB，默认 0x36bdf8
  * @bool config.wireframe true 显示全部轮廓边（含背面边），默认 false（实心）
  * @userdata config.parent 可选父对象，默认当前屏幕
@@ -79,14 +86,67 @@ static int l_cpu3d_set_rotation(lua_State *L)
 /**
  * 设置缩放百分比，超出范围时抛出参数错误。
  * @api cpu3d:set_zoom(zoom)
- * @int zoom 25..100
+ * @int zoom 25..200
  */
 static int l_cpu3d_set_zoom(lua_State *L)
 {
     lv_obj_t *obj = airui_check_component(L, 1, AIRUI_CPU3D_MT);
     lua_Integer zoom = luaL_checkinteger(L, 2);
     luaL_argcheck(L, zoom >= INT32_MIN && zoom <= INT32_MAX &&
-                  airui_cpu3d_set_zoom(obj, (int32_t)zoom) == AIRUI_OK, 2, "expected 25..100");
+                  airui_cpu3d_set_zoom(obj, (int32_t)zoom) == AIRUI_OK, 2, "expected 25..200");
+    return 0;
+}
+
+/**
+ * 返回当前缩放百分比。
+ * @api cpu3d:get_zoom()
+ * @return int 缩放百分比
+ */
+static int l_cpu3d_get_zoom(lua_State *L)
+{
+    lv_obj_t *obj = airui_check_component(L, 1, AIRUI_CPU3D_MT);
+    lua_pushinteger(L, airui_cpu3d_get_zoom(obj));
+    return 1;
+}
+
+/**
+ * 按模型坐标设置部件相对于初始位置的平移。平移后的顶点仍须位于半径 445 的球内。
+ * @api cpu3d:set_part_offset(part, x, y, z)
+ * @int part model.parts 内的部件编号，从 1 开始
+ * @int x X 轴偏移
+ * @int y Y 轴偏移
+ * @int z Z 轴偏移
+ */
+static int l_cpu3d_set_part_offset(lua_State *L)
+{
+    lv_obj_t *obj = airui_check_component(L, 1, AIRUI_CPU3D_MT);
+    int32_t args[4];
+    for (int i = 0; i < 4; ++i) {
+        lua_Integer n = luaL_checkinteger(L, i + 2);
+        luaL_argcheck(L, n >= INT16_MIN && n <= INT16_MAX, i + 2, "integer out of range");
+        args[i] = (int32_t)n;
+    }
+    if (airui_cpu3d_set_part_offset(obj, args[0], args[1], args[2], args[3]) != AIRUI_OK) {
+        return luaL_error(L, "cpu3d: invalid part or offset outside model radius");
+    }
+    return 0;
+}
+
+/**
+ * 控制模型中单个部件的可见性。
+ * @api cpu3d:set_part_visible(part, visible)
+ * @int part model.parts 中从 1 开始的部件编号
+ * @bool visible true 显示，false 隐藏
+ */
+static int l_cpu3d_set_part_visible(lua_State *L)
+{
+    lv_obj_t *obj = airui_check_component(L, 1, AIRUI_CPU3D_MT);
+    lua_Integer part = luaL_checkinteger(L, 2);
+    luaL_argcheck(L, part >= 1 && part <= INT16_MAX, 2, "part out of range");
+    luaL_checktype(L, 3, LUA_TBOOLEAN);
+    if (airui_cpu3d_set_part_visible(obj, (int32_t)part, lua_toboolean(L, 3)) != AIRUI_OK) {
+        return luaL_error(L, "cpu3d: invalid part");
+    }
     return 0;
 }
 
@@ -134,7 +194,10 @@ void airui_register_cpu3d_meta(lua_State *L)
     static const luaL_Reg methods[] = {
         {"set_rotation", l_cpu3d_set_rotation},
         {"set_zoom", l_cpu3d_set_zoom},
+        {"get_zoom", l_cpu3d_get_zoom},
         {"set_wireframe", l_cpu3d_set_wireframe},
+        {"set_part_offset", l_cpu3d_set_part_offset},
+        {"set_part_visible", l_cpu3d_set_part_visible},
         {"set_hidden", l_cpu3d_set_hidden},
         {"destroy", l_cpu3d_destroy},
         {"is_destroyed", airui_component_is_destroyed},

@@ -36,6 +36,7 @@ int luat_pcsim_host_native_height(void);
 void luat_pcsim_host_poll(void);
 
 int luat_pcsim_host_inject_pointer(const char *type, int x, int y, const char *button, int from_x, int from_y, int dx, int dy);
+int luat_pcsim_host_inject_touch(const char *type, int contact, int x, int y);
 int luat_pcsim_host_inject_key(const char *type, const char **keys, int key_count, const char *text);
 int luat_pcsim_host_screenshot_png(uint8_t **out_png, size_t *out_len, int *out_w, int *out_h);
 int luat_pcsim_host_copy_frame(uint32_t min_seq, uint8_t *out, size_t cap, uint32_t *seq, int *w, int *h, uint8_t *format, uint16_t *stride);

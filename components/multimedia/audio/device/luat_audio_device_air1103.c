@@ -111,9 +111,6 @@ static int _air1103_activate(struct luat_audio_driver_ctrl *ctrl)
 
 static int _air1103_modify(struct luat_audio_driver_ctrl *ctrl, uint32_t sample_rate, uint8_t data_bits, uint8_t channel, uint8_t is_rx_dir)
 {
-    if (!ctrl->driver_data) {
-        return -LUAT_ERROR_PERMISSION_DENIED;
-    }
 	if (is_rx_dir) {
 		ctrl->rx_param.sample_rate = 16000;
         ctrl->rx_param.channel_nums = 1;
@@ -151,6 +148,7 @@ static LUAT_RT_RET_TYPE _air1103_tx(LUAT_RT_CB_PARAM)
 static int _air1103_tx_loop(struct luat_audio_driver_ctrl *ctrl, uint32_t **play_buff, uint32_t one_block_len, uint32_t block_num)
 {
     if (!ctrl->driver_data) {
+        LLOGD("no driver data? %x", ctrl->driver_data);
         return -LUAT_ERROR_PERMISSION_DENIED;
     }
     luat_audio_device_air1103_private_data_t *air1103 = (luat_audio_device_air1103_private_data_t *)ctrl->driver_data;
@@ -167,13 +165,13 @@ static int _air1103_tx_loop(struct luat_audio_driver_ctrl *ctrl, uint32_t **play
             return -LUAT_ERROR_NO_MEMORY;
         }
         air1103->tx_cache_total_byte = ctrl->one_play_block_len * block_num;
-        air1103->tx_done_byte = 0;
-        *play_buff = air1103->tx_data;
-        air1103->tx_enable = 1;
-        uint8_t cmd[2] = {0x20, 0x80};
-        _air1103_packet_tx_frame(air1103, AIR1103_TX_PCM_DATA_LEN, cmd, air1103->tx_data_byte + air1103->tx_done_byte);
-        luat_rtos_timer_start(air1103->tx_timer, 10, 1, _air1103_tx, ctrl);
     }
+    air1103->tx_done_byte = 0;
+    *play_buff = air1103->tx_data;
+    air1103->tx_enable = 1;
+    uint8_t cmd[2] = {0x20, 0x80};
+    _air1103_packet_tx_frame(air1103, AIR1103_TX_PCM_DATA_LEN, cmd, air1103->tx_data_byte + air1103->tx_done_byte);
+    luat_rtos_timer_start(air1103->tx_timer, 10, 1, _air1103_tx, ctrl);
     return LUAT_ERROR_NONE;
 }
 

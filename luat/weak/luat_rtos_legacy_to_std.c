@@ -24,6 +24,7 @@ LUAT_WEAK int luat_rtos_event_send(luat_rtos_task_handle task_handle, uint32_t i
 LUAT_WEAK int luat_rtos_event_recv(luat_rtos_task_handle task_handle, uint32_t wait_event_id, luat_event_t *out_event, luat_rtos_event_wait_callback_t *callback_fun, uint32_t timeout)
 {
 	if (!task_handle) return -1;
+	
 	return luat_wait_event_from_task(task_handle, wait_event_id, out_event, callback_fun, timeout);
 }
 LUAT_WEAK int luat_rtos_message_send(luat_rtos_task_handle task_handle, uint32_t message_id, void *p_message)

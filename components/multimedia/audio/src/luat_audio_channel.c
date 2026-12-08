@@ -567,6 +567,7 @@ int luat_audio_channel_write_data(luat_audio_channel_t *channel, luat_buffer_t *
         if (channel->driver_ctrl->opts->dac_data_align) {
             channel->driver_ctrl->opts->dac_data_align(channel->driver_ctrl, input_buffer->data, len_bytes, codec_param->data_align);
         }
+        //这里看情况加入resample
 		luat_fifo_write(channel->play_fifo, input_buffer->data, len_bytes);
 		//luat_mutex_unlock(channel->play_lock_mutex);
         return LUAT_ERROR_NONE;
@@ -619,6 +620,7 @@ int luat_audio_channel_write_data(luat_audio_channel_t *channel, luat_buffer_t *
         if (channel->driver_ctrl->opts->dac_data_align) {
             channel->driver_ctrl->opts->dac_data_align(channel->driver_ctrl, final_data, len_bytes, new_data_align);
         }
+        //这里看情况加入resample
         luat_fifo_write(channel->play_fifo, final_data, len_bytes);
     }
     return LUAT_ERROR_NONE;

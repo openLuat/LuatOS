@@ -1,3 +1,4 @@
+#include "luat_audio_dsp.h"
 #include "luat_base.h"
 #include "luat_audio_core.h"
 #include "luat_common_api.h"
@@ -968,7 +969,7 @@ static void luat_audio_common_task(void *param)
 					if (!request_block->record_save_fifo) {
 						LLOGE("request id %d record save fifo is null", request_block->request_id);
 					} else {
-						if ( (request_block->echo_ctx || request_block->preprocess_ctx) && !request_block->record_codec.opts->support_encode_with_sync_output_ref) {
+						if ( !request_block->data_channel->driver_ctrl->opts->is_self_aec && (request_block->echo_ctx || request_block->preprocess_ctx) && !request_block->record_codec.opts->support_encode_with_sync_output_ref) {
 							request_block->dsp.opts->process(&request_block->dsp, &request_block->record_codec.common_param,
 								request_block->echo_ctx, request_block->preprocess_ctx,
 								temp_record_buffer.data, is_need_ref_data?temp_ref_buffer.data:NULL, (uint32_t *)request_block->record_codec.input_buffer);
@@ -1291,6 +1292,7 @@ void luat_audio_request_deinit(luat_audio_request_block_t *request_block)
 	luat_buffer_deinit(&request_block->data_align_buffer);
 	luat_buffer_deinit(&request_block->channel_nums_buffer);
 	luat_buffer_deinit(&request_block->record_temp_buffer);
+	luat_buffer_deinit(&request_block->resample_output_temp_buffer);
 	if (request_block->play_codec.opts) {
 		luat_audio_data_codec_deinit(&request_block->play_codec);
 		luat_audio_data_codec_unbind(&request_block->play_codec);
@@ -1310,6 +1312,10 @@ void luat_audio_request_deinit(luat_audio_request_block_t *request_block)
 		if (request_block->preprocess_ctx) {
 			request_block->dsp.opts->destroy_preprocess_ctx(&request_block->dsp,request_block->preprocess_ctx);
 		}
+		if (request_block->resample_ctx) {
+			request_block->dsp.opts->destroy_resample_ctx(&request_block->dsp,request_block->resample_ctx);
+		}
+		request_block->resample_ctx = NULL;
 		request_block->echo_ctx = NULL;
 		request_block->preprocess_ctx = NULL;
 		luat_audio_dsp_unbind(&request_block->dsp);
@@ -1410,6 +1416,14 @@ int luat_audio_request_prepare(luat_audio_request_block_t *request_block, luat_a
 	request_block->driver_work_mode = driver_work_mode;
 	request_block->cb = cb;
 	request_block->user_data = user_data;
+	if (driver_ctrl->opts->is_fixed_sample_rate && !dsp_opts) {
+		LLOGC(luat_audio_debug_flag, "request_id: %d no user dsp use default dsp", request_block->request_id);
+		dsp_opts = luat_audio_dsp_get_opts(LUAT_AUDIO_DSP_TYPE_SPEEXDSP);
+		if (!dsp_opts) {
+			LLOGE("request_id: %d get default dsp failed", request_block->request_id);
+			return -LUAT_ERROR_PARAM_INVALID;
+		}
+	}
 	if (dsp_opts) {
 		if (luat_audio_dsp_bind(&request_block->dsp, dsp_opts) != LUAT_ERROR_NONE) {
 			luat_audio_request_deinit(request_block);
@@ -1417,6 +1431,16 @@ int luat_audio_request_prepare(luat_audio_request_block_t *request_block, luat_a
 		}
 	} else {
 		LLOGC(luat_audio_debug_flag, "request_id: %d no dsp", request_block->request_id);
+	}
+	if (driver_ctrl->opts->is_fixed_sample_rate) {
+		luat_buffer_reinit(&request_block->resample_output_temp_buffer, driver_ctrl->opts->tx_one_block_max_len * 2);
+		if (!request_block->resample_output_temp_buffer.data) {
+			luat_audio_request_deinit(request_block);
+			return -LUAT_ERROR_NO_MEMORY;
+		}
+		request_block->last_resample_rate = 0;
+		request_block->resample_ctx = NULL;
+		LLOGC(luat_audio_debug_flag, "request_id: %d driver is fixed sample_rate, need resample", request_block->request_id);
 	}
 	request_block->data_channel->driver_ctrl->is_call_mode = 0;
 	return LUAT_ERROR_NONE;

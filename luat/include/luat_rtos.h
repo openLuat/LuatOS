@@ -176,7 +176,7 @@ int luat_rtos_event_send(luat_rtos_task_handle task_handle, uint32_t id, uint32_
  * @param task_handle 需要接收event的task句柄
  * @param wait_event_id 目标event的ID，=0表示不限制，任意event id都会返回
  * @param out_event[OUT] 接收到的event
- * @param callback_fun event的ID不是目标ID时，用户回调函数，可以为NULL，从而抛弃掉这个event
+ * @param callback_fun event的ID不是目标ID时，用户回调函数，可以为NULL，从而抛弃掉这个event，这里直接传入回调函数，不要传入二级指针
  * @param timeout 接收超时，单位ms，特殊值见LUAT_RTOS_WAIT_E
  * @return int =0成功，其他失败
  */

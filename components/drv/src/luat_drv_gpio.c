@@ -13,6 +13,18 @@
 #undef LLOGD
 #define LLOGD(...) 
 
+#if defined(LUAT_USE_AIRLINK_RPC) && defined(LUAT_USE_AIRLINK_RPC_GPIO)
+static int gpio_peer_rpc_supported(void) {
+#ifdef LUAT_USE_AIRLINK_INSTANCE
+    if (luat_airlink_instance_enabled()) {
+        int id = luat_airlink_rpc_route(-1, 0x0100) - AIRLINK_ROUTE_BASE;
+        return luat_airlink_link_ready(id) && luat_airlink_flags_supported_link(id, 1);
+    }
+#endif
+    return luat_airlink_peer_rpc_supported() && luat_airlink_current_mode_get() >= 0;
+}
+#endif
+
 int luat_drv_gpio_open(luat_gpio_cfg_t* gpio) {
     if (gpio == NULL) {
         return -1;
@@ -25,7 +37,7 @@ int luat_drv_gpio_open(luat_gpio_cfg_t* gpio) {
     }
     else {
         #if defined(LUAT_USE_AIRLINK_RPC) && defined(LUAT_USE_AIRLINK_RPC_GPIO)
-        if (luat_airlink_peer_rpc_supported() && luat_airlink_current_mode_get() >= 0)
+        if (gpio_peer_rpc_supported())
             return luat_airlink_drv_rpc_gpio_open(gpio);
         #endif
         return luat_airlink_drv_gpio_open(gpio);
@@ -41,7 +53,7 @@ int luat_drv_gpio_set(int pin, int level) {
     }
     else {
         #if defined(LUAT_USE_AIRLINK_RPC) && defined(LUAT_USE_AIRLINK_RPC_GPIO)
-        if (luat_airlink_peer_rpc_supported() && luat_airlink_current_mode_get() >= 0)
+        if (gpio_peer_rpc_supported())
             return luat_airlink_drv_rpc_gpio_set(pin, level);
         #endif
         return luat_airlink_drv_gpio_set(pin, level);
@@ -62,7 +74,7 @@ int luat_drv_gpio_setup(luat_gpio_t* gpio) {
     }
     else {
         #if defined(LUAT_USE_AIRLINK_RPC) && defined(LUAT_USE_AIRLINK_RPC_GPIO)
-        if (luat_airlink_peer_rpc_supported() && luat_airlink_current_mode_get() >= 0)
+        if (gpio_peer_rpc_supported())
             return luat_airlink_drv_rpc_gpio_setup(gpio);
         #endif
         return luat_airlink_drv_gpio_setup(gpio);
@@ -80,7 +92,7 @@ int luat_drv_gpio_get(int pin, int* val) {
     }
     else {
         #if defined(LUAT_USE_AIRLINK_RPC) && defined(LUAT_USE_AIRLINK_RPC_GPIO)
-        if (luat_airlink_peer_rpc_supported() && luat_airlink_current_mode_get() >= 0)
+        if (gpio_peer_rpc_supported())
             return luat_airlink_drv_rpc_gpio_get(pin, val);
         #endif
         return luat_airlink_drv_gpio_get(pin, val);

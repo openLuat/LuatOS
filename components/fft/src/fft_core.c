@@ -46,6 +46,12 @@ LUAT_FFT_PRAGMA_OPTIMIZE
  *  旋转因子生成也从"每点 2 次 double cos/sin"改成单精度 + 四分之一周期对称，
  *  旧版 N=4096 要 14314us，新版见 bench 日志。
  *
+ *  旋转因子生成策略由 fft_arch.h 的 LUAT_FFT_TWIDDLE_LUT 选择：
+ *      718pm/hm 默认走**老实现**（double cos/sin 逐点填表，不引用 cosf/sinf，
+ *      固件里因此少一条 newlib 单精度三角链，实测 4,516 字节 flash）；
+ *      其它平台默认走 cosf/sinf + 对称性补齐的现场计算。
+ *      两者数值约定一致，差异在 float32 精度量级（~1e-7）。
+ *
  *  ⚠ 新旧旋转因子表**不是逐位相同**：新版用 cosf/sinf + 对称性补齐，
  *     与旧表最大差 ~1.5e-7（float32 精度量级）。因此 FFT 输出相对旧版有
  *     ~1e-7 量级的差异 —— 这是"更快"换来的，正常使用完全无感；
@@ -64,13 +70,50 @@ static inline int fft_log2(int n)
 }
 
 /*
+ * 取 W^{idx} 的实部/虚部（**未**乘 inv_sign）：
+ *   ang = -2π·idx/N  →  wr = cos(2π·idx/N)，wi = -sin(2π·idx/N)
+ *
+ * 两种实现由 fft_arch.h 的 LUAT_FFT_TWIDDLE_LUT 决定：
+ *   1 = double cos/sin（718pm/hm 默认，不引用 cosf/sinf，省掉 newlib 单精度三角链）
+ *   0 = cosf/sinf（默认，表更准也更快）
+ */
+static inline void fft_twiddle_at(int idx, int N, float* wr, float* wi)
+{
+    double ang = -2.0 * M_PI * (double)idx / (double)N;
+#if LUAT_FFT_TWIDDLE_LUT
+    *wr = (float)cos(ang);
+    *wi = (float)sin(ang);
+#else
+    *wr = cosf((float)ang);
+    *wi = sinf((float)ang);
+#endif
+}
+
+/*
  * 旋转因子表：
  *   Wc[k] = cos(2πk/N)
  *   Ws[k] = -sin(2πk/N)      ← 前向 FFT 约定，与旧版完全一致
- *
- * 只在 [0, N/4] 上真正调用三角函数，其余用对称性补齐：
- *   cos(π-θ) = -cos θ，sin(π-θ) = sin θ
- *   → Wc[k] = -Wc[N/2-k]，Ws[k] = Ws[N/2-k]
+ */
+#if LUAT_FFT_TWIDDLE_LUT
+/*
+ * 查表实现（老实现，718pm/hm 默认）：
+ *   double cos/sin 逐点填满 N/2 项，不引用 cosf/sinf。
+ *   代价是每点真算一次三角函数（N/2 次），换来的是固件里少一条单精度三角链。
+ */
+__LUAT_C_CODE_IN_RAM__ void luat_fft_generate_twiddles(int N, float* Wc, float* Ws)
+{
+    if (!Wc || !Ws || N < 2) return;
+
+    for (int k = 0; k < N / 2; k++) {
+        fft_twiddle_at(k, N, &Wc[k], &Ws[k]);
+    }
+}
+#else
+/*
+ * 现场计算实现（默认）：
+ *   只在 [0, N/4] 上真正调用三角函数，其余用对称性补齐：
+ *     cos(π-θ) = -cos θ，sin(π-θ) = sin θ
+ *     → Wc[k] = -Wc[N/2-k]，Ws[k] = Ws[N/2-k]
  */
 __LUAT_C_CODE_IN_RAM__ void luat_fft_generate_twiddles(int N, float* Wc, float* Ws)
 {
@@ -91,6 +134,7 @@ __LUAT_C_CODE_IN_RAM__ void luat_fft_generate_twiddles(int N, float* Wc, float* 
         Ws[k] = Ws[kk];
     }
 }
+#endif
 
 /* ------------------------------------------------------------------ 置换 */
 /* 二进制位逆序置换（与旧版一致，radix-4 融合后不需要改） */
@@ -249,9 +293,9 @@ __LUAT_C_CODE_IN_RAM__ static void fft_forward_notw(float* real, float* imag, in
             float* pi = imag + base;
             for (int j = 0; j < q; j++) {
                 int i1 = j * step;
-                double ang = -2.0 * M_PI * (double)i1 / (double)N;
-                float w1r = cosf((float)ang);
-                float w1i = sinf((float)ang) * inv_sign;
+                float w1r, w1i;
+                fft_twiddle_at(i1, N, &w1r, &w1i);
+                w1i *= inv_sign;
                 float w2r = w1r * w1r - w1i * w1i;      /* w1² */
                 float w2i = w1r * w1i + w1i * w1r;
                 float w3r = w1i * inv_sign;            /* w1·(-j·inv_sign) */

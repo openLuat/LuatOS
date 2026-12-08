@@ -130,6 +130,9 @@ typedef struct luat_audio_dsp_opts {
                   uint32_t output_buf_sample_size, 
                   uint32_t *used_sample_size,
                   uint32_t *output_sample_size);
+
+    int (*set_resample_rate)(struct luat_audio_dsp* dsp, 
+                  void *resample_ctx, uint32_t input_sample_rate, uint32_t out_sample_rate);
     uint8_t type;
 } luat_audio_dsp_opts_t;
 
@@ -144,6 +147,18 @@ typedef struct luat_audio_dsp {
     void *echo_ctx;
     void *user_data;                     /**< 用户自定义数据 */
 } luat_audio_dsp_t;
+
+
+
+typedef struct {
+    luat_audio_common_param_t input_param;
+    luat_audio_dsp_t *dsp;
+    luat_buffer_t *out_buffer;
+    void *resample_ctx;
+    uint32_t input_sample_rate;
+    uint32_t last_sample_rate;
+    uint32_t input_bytes_max;
+} luat_audio_resample_op_t;
 
 const luat_audio_dsp_opts_t *luat_audio_dsp_get_opts(uint8_t type);
 int luat_audio_dsp_bind(luat_audio_dsp_t *dsp, const luat_audio_dsp_opts_t *opts);

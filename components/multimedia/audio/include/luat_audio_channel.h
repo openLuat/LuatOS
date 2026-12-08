@@ -21,7 +21,7 @@
 #include "luat_common_api.h"
 #include "luat_audio_define.h"
 #include "luat_audio_driver.h"
-
+#include "luat_audio_dsp.h"
 /**
  * @brief 音频通道结构
  * 
@@ -114,7 +114,7 @@ int luat_audio_channel_set_soft_volume(luat_audio_channel_t *channel,uint32_t vo
  * 此函数会将指定的音频数据写入音频通道的播放FIFO缓冲区。
  * 调用前确保 channel 指针有效且已被初始化。
  */
-int luat_audio_channel_write_data(luat_audio_channel_t *channel, luat_buffer_t *input_buffer, luat_buffer_t *data_align_buffer, luat_buffer_t *channel_nums_buffer, uint32_t *written_bytes, luat_audio_common_param_t *codec_param);
+int luat_audio_channel_write_data(luat_audio_channel_t *channel, luat_buffer_t *input_buffer, luat_buffer_t *data_align_buffer, luat_buffer_t *channel_nums_buffer, luat_audio_resample_op_t *resample_op, uint32_t *written_bytes, luat_audio_common_param_t *codec_param);
 
 /**
  * @brief 读取音频通道数据

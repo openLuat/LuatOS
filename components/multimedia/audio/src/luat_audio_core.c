@@ -236,7 +236,7 @@ static int _audio_tts_output_callback(void *data, uint32_t param, void *user_dat
 		uint32_t written_bytes;
 		luat_buffer_write(&request_block->out_buffer, data, param);
 		ret = luat_audio_channel_write_data(request_block->data_channel, &request_block->out_buffer, &request_block->data_align_buffer,
-			&request_block->channel_nums_buffer, &written_bytes, &request_block->play_codec.common_param);
+			&request_block->channel_nums_buffer, &request_block->resample_op, &written_bytes, &request_block->play_codec.common_param);
 		if (ret) {
 			request_block->is_error_stop = 1;
 			LLOGE("tts write data failed");
@@ -247,6 +247,7 @@ static int _audio_tts_output_callback(void *data, uint32_t param, void *user_dat
 		}
 	} else {
 		LLOGC(luat_audio_debug_flag, "tts start, play info %u,%u,%u", request_block->play_codec.common_param.sample_rate, request_block->play_codec.common_param.data_align, request_block->play_codec.common_param.channel_nums);
+		request_block->resample_op.input_sample_rate = request_block->play_codec.common_param.sample_rate;
 		ret = luat_audio_driver_start(request_block->data_channel->driver_ctrl, &request_block->play_codec.common_param, NULL,NULL, 0, LUAT_AUDIO_DATA_BUFFER_CNT);
 		if (ret) {
 			LLOGE("tts start driver failed");
@@ -578,7 +579,7 @@ static void _audio_after_decode_once(luat_audio_request_block_t *request_block, 
 	if (request_block->out_buffer.pos) {
 		uint32_t written_bytes;
 		int ret = luat_audio_channel_write_data(request_block->data_channel, &request_block->out_buffer, &request_block->data_align_buffer,
-			&request_block->channel_nums_buffer, &written_bytes, &request_block->play_codec.common_param);
+			&request_block->channel_nums_buffer, &request_block->resample_op, &written_bytes, &request_block->play_codec.common_param);
 		if (ret) {
 			request_block->is_error_stop = 1;
 			LLOGE("write data failed ret %d", ret);
@@ -794,6 +795,7 @@ static void _audio_start_request(luat_audio_request_block_t *request_block)
 				if (request_block->is_error_stop || request_block->is_user_stop) {
 					return;
 				}
+				request_block->resample_op.input_sample_rate = request_block->play_codec.common_param.sample_rate;
 				request_block->data_channel->driver_ctrl->opts->modify_audio_common_param(request_block->data_channel->driver_ctrl, request_block->play_codec.common_param.sample_rate, request_block->play_codec.common_param.data_align,request_block->play_codec.common_param.channel_nums, 0);
 				luat_audio_request_init_play_temp_buffer(request_block);
 				if (!request_block->is_stream) {
@@ -811,12 +813,14 @@ static void _audio_start_request(luat_audio_request_block_t *request_block)
 			request_block->is_need_ref_data = 0;
 			break;
 		case LUAT_AUDIO_DRIVER_MODE_SPEECH:
+			request_block->resample_op.input_sample_rate = request_block->play_codec.common_param.sample_rate;
 			ret = luat_audio_driver_start(request_block->data_channel->driver_ctrl, &request_block->play_codec.common_param, &request_block->record_codec.common_param, NULL, request_block->record_fifo_enough_data_level, LUAT_AUDIO_DATA_BUFFER_CNT);
 			luat_audio_request_init_play_temp_buffer(request_block);
 			luat_audio_request_init_record_temp_buffer(request_block);
 			// request_block->is_need_ref_data = 1;
 			break;
 		case LUAT_AUDIO_DRIVER_MODE_SPEECH_WITH_BUFFER:
+			request_block->resample_op.input_sample_rate = request_block->play_codec.common_param.sample_rate;
 			ret = luat_audio_driver_start(request_block->data_channel->driver_ctrl, &request_block->play_codec.common_param, &request_block->record_codec.common_param, request_block->static_play_buff, request_block->static_play_buff_one_block_len, request_block->static_play_buff_block_nums);
 			luat_audio_request_init_play_temp_buffer(request_block);
 			luat_audio_request_init_record_temp_buffer(request_block);
@@ -1312,10 +1316,10 @@ void luat_audio_request_deinit(luat_audio_request_block_t *request_block)
 		if (request_block->preprocess_ctx) {
 			request_block->dsp.opts->destroy_preprocess_ctx(&request_block->dsp,request_block->preprocess_ctx);
 		}
-		if (request_block->resample_ctx) {
-			request_block->dsp.opts->destroy_resample_ctx(&request_block->dsp,request_block->resample_ctx);
+		if (request_block->resample_op.resample_ctx) {
+			request_block->dsp.opts->destroy_resample_ctx(&request_block->dsp,request_block->resample_op.resample_ctx);
 		}
-		request_block->resample_ctx = NULL;
+		request_block->resample_op.resample_ctx = NULL;
 		request_block->echo_ctx = NULL;
 		request_block->preprocess_ctx = NULL;
 		luat_audio_dsp_unbind(&request_block->dsp);
@@ -1433,13 +1437,16 @@ int luat_audio_request_prepare(luat_audio_request_block_t *request_block, luat_a
 		LLOGC(luat_audio_debug_flag, "request_id: %d no dsp", request_block->request_id);
 	}
 	if (driver_ctrl->opts->is_fixed_sample_rate) {
+		request_block->resample_op.dsp = &request_block->dsp;
 		luat_buffer_reinit(&request_block->resample_output_temp_buffer, driver_ctrl->opts->tx_one_block_max_len * 2);
 		if (!request_block->resample_output_temp_buffer.data) {
 			luat_audio_request_deinit(request_block);
 			return -LUAT_ERROR_NO_MEMORY;
 		}
-		request_block->last_resample_rate = 0;
-		request_block->resample_ctx = NULL;
+
+		request_block->resample_op.out_buffer = &request_block->resample_output_temp_buffer;
+		request_block->resample_op.input_sample_rate = 0;
+		request_block->resample_op.last_sample_rate = 0;
 		LLOGC(luat_audio_debug_flag, "request_id: %d driver is fixed sample_rate, need resample", request_block->request_id);
 	}
 	request_block->data_channel->driver_ctrl->is_call_mode = 0;

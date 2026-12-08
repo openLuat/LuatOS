@@ -521,11 +521,45 @@ static int _audio_channel_check_data_align_param(uint32_t len_bytes, uint32_t *p
     return LUAT_ERROR_NONE;
 }
 
-int luat_audio_channel_write_data(luat_audio_channel_t *channel, luat_buffer_t *input_buffer, luat_buffer_t *data_align_buffer, luat_buffer_t *channel_nums_buffer, uint32_t *written_bytes, luat_audio_common_param_t *codec_param)
+static void _audio_channel_resample_prepare(luat_audio_channel_t *channel, luat_audio_resample_op_t *resample_op)
+{
+    if (resample_op->last_sample_rate != resample_op->input_sample_rate) {
+        resample_op->input_param = channel->driver_ctrl->tx_param;
+        resample_op->input_param.sample_rate = resample_op->input_sample_rate;
+        if (!resample_op->resample_ctx) {
+            resample_op->resample_ctx = resample_op->dsp->opts->create_resample_ctx(resample_op->dsp, &resample_op->input_param, &channel->driver_ctrl->tx_param, LUAT_AUDIO_RESAMPLE_DEFAULT_QUALITY);
+        } else {
+            resample_op->dsp->opts->set_resample_rate(resample_op->dsp, resample_op->resample_ctx, resample_op->input_param.sample_rate, channel->driver_ctrl->tx_param.sample_rate);
+        }
+        
+        resample_op->last_sample_rate = resample_op->input_sample_rate;
+        uint32_t one_sec_len = resample_op->input_param.sample_rate * resample_op->input_param.data_align * resample_op->input_param.channel_nums;
+        resample_op->input_bytes_max = one_sec_len / channel->driver_ctrl->opts->resample_data_rate;
+        LLOGD("new resample %u, input max %u", resample_op->input_sample_rate, resample_op->input_bytes_max);
+    }
+}
+
+static int _audio_channel_resample(luat_audio_channel_t *channel, luat_audio_resample_op_t *resample_op, uint8_t *input_data, uint32_t input_byte, uint32_t *input_use_bytes, uint32_t *out_bytes)
+{
+    uint32_t resample_used, resample_output_size = 0;
+    if (!resample_op->resample_ctx) return -LUAT_ERROR_PERMISSION_DENIED;
+    int ret = resample_op->dsp->opts->resample(resample_op->dsp, 
+        &resample_op->input_param, resample_op->resample_ctx,
+        (uint32_t *)input_data, input_byte / channel->driver_ctrl->tx_param.data_align, 
+        (uint32_t *)resample_op->out_buffer->data, resample_op->out_buffer->max_len / channel->driver_ctrl->tx_param.data_align,
+    &resample_used, &resample_output_size);
+    *input_use_bytes = resample_used * channel->driver_ctrl->tx_param.data_align;
+    *out_bytes = resample_output_size * channel->driver_ctrl->tx_param.data_align;
+    //LLOGD("resample pcm %u/%u",resample_used, resample_output_size);
+    return ret;
+}
+
+int luat_audio_channel_write_data(luat_audio_channel_t *channel, luat_buffer_t *input_buffer, luat_buffer_t *data_align_buffer, luat_buffer_t *channel_nums_buffer, luat_audio_resample_op_t *resample_op, uint32_t *written_bytes, luat_audio_common_param_t *codec_param)
 {
     // if (!channel || !data || !written_bytes) {
     //     return -LUAT_ERROR_PARAM_INVALID;
     // }
+    uint32_t resample_used_bytes, resample_out_bytes;
     uint32_t rest_space = luat_fifo_check_free_space(channel->play_fifo);
     uint32_t one_channel_pcm_len = rest_space / channel->driver_ctrl->tx_param.channel_nums / channel->driver_ctrl->tx_param.data_align;
     uint32_t max_data_bytes = one_channel_pcm_len * codec_param->channel_nums * codec_param->data_align;
@@ -568,7 +602,29 @@ int luat_audio_channel_write_data(luat_audio_channel_t *channel, luat_buffer_t *
             channel->driver_ctrl->opts->dac_data_align(channel->driver_ctrl, input_buffer->data, len_bytes, codec_param->data_align);
         }
         //这里看情况加入resample
-		luat_fifo_write(channel->play_fifo, input_buffer->data, len_bytes);
+        if (channel->driver_ctrl->opts->is_fixed_sample_rate && (channel->driver_ctrl->tx_param.sample_rate != resample_op->input_sample_rate)) {
+            _audio_channel_resample_prepare(channel, resample_op);
+            uint32_t finish_bytes = 0;
+            uint32_t deal_bytes;
+            int ret;
+            while (finish_bytes < len_bytes) {
+                deal_bytes = (len_bytes - finish_bytes) > resample_op->input_bytes_max ? resample_op->input_bytes_max : (len_bytes - finish_bytes);
+                ret = _audio_channel_resample(channel, resample_op, input_buffer->data + finish_bytes, deal_bytes, &resample_used_bytes, &resample_out_bytes);
+                if (ret) {
+                    LLOGE("resample failed ,use blank data");
+                    finish_bytes += deal_bytes;
+                    resample_out_bytes = channel->driver_ctrl->one_play_block_len;
+                    memset(resample_op->out_buffer->data, 0, channel->driver_ctrl->one_play_block_len);
+                } else {
+                    finish_bytes += resample_used_bytes;
+                }
+                luat_fifo_write(channel->play_fifo, resample_op->out_buffer->data, resample_out_bytes);
+            }
+        } else {
+           
+		    luat_fifo_write(channel->play_fifo, input_buffer->data, len_bytes);
+        }
+
 		//luat_mutex_unlock(channel->play_lock_mutex);
         return LUAT_ERROR_NONE;
     } else { 
@@ -616,12 +672,33 @@ int luat_audio_channel_write_data(luat_audio_channel_t *channel, luat_buffer_t *
             new_data_align = channel->driver_ctrl->tx_param.data_align;
             len_bytes = new_data_bytes;
         }
-
         if (channel->driver_ctrl->opts->dac_data_align) {
             channel->driver_ctrl->opts->dac_data_align(channel->driver_ctrl, final_data, len_bytes, new_data_align);
         }
+
         //这里看情况加入resample
-        luat_fifo_write(channel->play_fifo, final_data, len_bytes);
+        if (channel->driver_ctrl->opts->is_fixed_sample_rate && (channel->driver_ctrl->tx_param.sample_rate != resample_op->input_sample_rate)) {
+            _audio_channel_resample_prepare(channel, resample_op);
+            uint32_t finish_bytes = 0;
+            uint32_t deal_bytes;
+            int ret;
+            while (finish_bytes < len_bytes) {
+                deal_bytes = (len_bytes - finish_bytes) > resample_op->input_bytes_max ? resample_op->input_bytes_max : (len_bytes - finish_bytes);
+                ret = _audio_channel_resample(channel, resample_op, final_data + finish_bytes, deal_bytes, &resample_used_bytes, &resample_out_bytes);              
+                if (ret) {
+                    LLOGE("resample failed ,use blank data");
+                    finish_bytes += deal_bytes;
+                    resample_out_bytes = channel->driver_ctrl->one_play_block_len;
+                    memset(resample_op->out_buffer->data, 0, channel->driver_ctrl->one_play_block_len);
+                } else {
+                    finish_bytes += resample_used_bytes;
+                }
+                luat_fifo_write(channel->play_fifo, resample_op->out_buffer->data, resample_out_bytes);
+            }
+        } else {
+
+		    luat_fifo_write(channel->play_fifo, final_data, len_bytes);
+        }
     }
     return LUAT_ERROR_NONE;
 }

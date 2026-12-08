@@ -84,6 +84,7 @@ typedef struct {
  * @param user_data 用户数据指针，用于传递自定义数据
  */
 typedef void (*luat_audio_request_cb_t)(uint32_t event, uint8_t *data, uint32_t len, struct luat_audio_request_block *request_block);
+
 /**
  * @brief 音频请求块结构
  * 
@@ -133,10 +134,9 @@ struct luat_audio_request_block {
     luat_audio_dsp_t dsp;                  /**< 关联的DSP处理实例 */
     luat_audio_data_codec_t play_codec;          /**< 关联的播放编解码器实例 */
     luat_audio_data_codec_t record_codec;          /**< 关联的录音编解码器实例 */
+    luat_audio_resample_op_t resample_op; 
     void *echo_ctx;
     void *preprocess_ctx;
-    uint32_t last_resample_rate;
-    void *resample_ctx;                     /**< 驱动如果是固定采样率，就需要这里进行重采样操作 */
     luat_audio_channel_t *data_channel;      /**< 关联的音频通道 */
     luat_audio_extern_source_t *extern_play_source;      /**< 关联的外部播放解码源 */
     luat_audio_extern_source_t *extern_record_source;      /**< 关联的外部录音解码源 */

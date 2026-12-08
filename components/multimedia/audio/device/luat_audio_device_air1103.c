@@ -250,6 +250,7 @@ static const luat_audio_driver_opts_t _audio_air1103_uart_opts = {
 	.deactivate = _air1103_deactivate,
 	.tx_one_block_max_len = 640,
 	.rx_one_block_max_len = 640,
+    .resample_data_rate = 50,
 	.support_tx_loop = 1,
 	.support_rx_loop = 1,
 	.support_full_loop = 0,

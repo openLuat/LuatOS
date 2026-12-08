@@ -212,6 +212,7 @@ typedef struct luat_audio_driver_opts {
 
     uint32_t tx_one_block_max_len;  /**< 最大播放单块长度 (字节), 8字节对齐 */
     uint32_t rx_one_block_max_len;  /**< 最大录音单块长度 (字节), 8字节对齐 */
+    uint32_t resample_data_rate;    /**< 固定采样率时，数据长度比例，比如驱动数据对应20ms，这里就是50 */
     uint32_t support_tx_loop:1;  /**< 是否支持播放循环，和全双工互斥 */
     uint32_t support_rx_loop:1;  /**< 是否支持录音循环，和全双工互斥 */
     uint32_t support_full_loop:1;  /**< 是否支持全双工循环，双工循环只允许RX回调 */
@@ -219,7 +220,7 @@ typedef struct luat_audio_driver_opts {
     uint32_t is_tx_signed:1;  /**< 是否为播放有符号数据 */
     uint32_t is_rx_signed:1;  /**< 是否为录音有符号数据 */
     uint32_t is_self_aec:1;   /**< 是否自带音频处理能力 */
-    uint32_t is_fixed_sample_rate:1;   /**< 是否固定采样率 */
+    uint32_t is_fixed_sample_rate:1;   /**< 是否固定采样率，如果是固定采样率，必须是有符号数据 */
 } luat_audio_driver_opts_t;
 
 /**

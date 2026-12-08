@@ -218,6 +218,8 @@ typedef struct luat_audio_driver_opts {
     uint32_t support_continue:1;  /**< 是否支持继续播放，目前没用 */
     uint32_t is_tx_signed:1;  /**< 是否为播放有符号数据 */
     uint32_t is_rx_signed:1;  /**< 是否为录音有符号数据 */
+    uint32_t is_self_aec:1;   /**< 是否自带音频处理能力 */
+    uint32_t is_fixed_sample_rate:1;   /**< 是否固定采样率 */
 } luat_audio_driver_opts_t;
 
 /**

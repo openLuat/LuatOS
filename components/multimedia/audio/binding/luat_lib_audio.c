@@ -9,7 +9,10 @@
 */
 
 
+#include "lua.h"
+#include "luat_audio_driver.h"
 #include "luat_base.h"
+#include <sys/types.h>
 #ifdef LUAT_USE_AUDIO_V2
 #include "luat_audio_data_codec.h"
 #ifdef LUAT_USE_AUDIO_TTS_PCM
@@ -17,6 +20,7 @@
 #endif
 #include "luat_audio_define.h"
 #include "luat_audio_request.h"
+#include "luat_audio_device.h"
 #include "luat_malloc.h"
 #include "luat_msgbus.h"
 #include "luat_zbuff.h"
@@ -1320,9 +1324,11 @@ local tx_bus_type, tx_bus_id, rx_bus_type, rx_bus_id = audio_v2.print_probe_id(p
 log.info(tx_bus_type, tx_bus_id, rx_bus_type, rx_bus_id)
 */
 static int l_audio_print_probe_id(lua_State *L) {
-    const char *bus_type_str[] = {"NONE", "I2S", "DAC", "ADC", "USB"};
+    const char *bus_type_str[] = {"NONE", "I2S", "DAC", "ADC", "USB", "Device"};
     luat_audio_driver_probe_t probe;
     probe.probe_id = luaL_optinteger(L, 1, 0);
+    if (probe.tx_bus_type >= LUAT_AUDIO_DRIVER_TYPE_BUS_QTY) probe.tx_bus_type = LUAT_AUDIO_DRIVER_TYPE_BUS_QTY;
+    if (probe.rx_bus_type >= LUAT_AUDIO_DRIVER_TYPE_BUS_QTY) probe.rx_bus_type = LUAT_AUDIO_DRIVER_TYPE_BUS_QTY;
     uint8_t is_string = lua_toboolean(L, 2);
     if (is_string) {
         lua_pushstring(L, bus_type_str[probe.tx_bus_type]);
@@ -1470,6 +1476,45 @@ static int l_audio_get_codec_param(lua_State *L) {
             break;
     }
     return 1;
+}
+
+/*
+注册一个外部音频设备作为驱动设备，例如air1103
+@api audio_v2.regsiter_device(device_type, is_default_driver, param1, param2)
+@int device_type 驱动设备，不同的设备类型会导致param1, param2参数的含义不同，device_type见audio_v2.DEVICE_xxx常量
+@boolean is_default_driver 是否设置为默认驱动，即使这里填false，后续也可以用set_default_driver设置成默认驱动
+@int param1
+@int param2
+@return boolean 成功返回true,否则返回false
+@returb int 成功返回对应驱动的probe_id，失败返回值无意义
+@note
+--device_type对应param1,param2含义
+--audio_v2.DEVICE_AIR1103，uart接口的air1103，param1为uart_id，param2无意义
+@usage
+--注册1个air1103设备，使用串口2，并且设置成默认驱动
+local ret, driver_probe_id = audio_v2.regsiter_device(audio_v2.DEVICE_AIR1103, true, 2) 
+
+*/
+static int l_audio_regsiter_device(lua_State *L) {
+    int ret = -LUAT_ERROR_PARAM_INVALID;
+    luat_audio_driver_probe_t probe;
+    int type = luaL_optinteger(L, 1, 0);
+    uint8_t is_default_driver = lua_toboolean(L, 2);
+    int param1 = luaL_optinteger(L, 3, 0);
+    int param2 = luaL_optinteger(L, 4, 0);
+    switch (type) {
+        case LUAT_AUDIO_DRIVER_TYPE_AIR1103_UART:
+            ret = luat_audio_device_register_air1103_uart(param1, &probe.probe_id);
+            break;
+        default:
+            break;
+    }
+    if (!ret && is_default_driver) {
+        luat_audio_driver_set_default(&probe);
+    } 
+    lua_pushboolean(L, !ret);
+    lua_pushinteger(L, probe.probe_id);
+    return 2;
 }
 
 /**
@@ -1638,6 +1683,7 @@ static const rotable_Reg_t reg_audio_v2[] =
     { "config_pa_power_ctrl",		ROREG_FUNC(l_audio_config_pa_power_ctrl)},
     { "config_codec_power_ctrl",			ROREG_FUNC(l_audio_config_codec_power_ctrl)},
     { "get_codec_param",			ROREG_FUNC(l_audio_get_codec_param)},
+    { "regsiter_device",			ROREG_FUNC(l_audio_regsiter_device)},
     { "on",				ROREG_FUNC(l_audio_on)},
     { "debug",			ROREG_FUNC(l_audio_set_debug)},
     //@const REQUEST_START number audio_v2.on回调函数传入消息值，表示开始处理请求块，可以传入更多数据
@@ -1666,6 +1712,8 @@ static const rotable_Reg_t reg_audio_v2[] =
     { "DRIVER_TYPE_ADC",			ROREG_INT(LUAT_AUDIO_DRIVER_TYPE_ADC)},
     //@const DRIVER_TYPE_USB number 驱动类型USB声卡
     { "DRIVER_TYPE_USB",			ROREG_INT(LUAT_AUDIO_DRIVER_TYPE_USB)},
+    //@const DRIVER_TYPE_AIR1103_UART number 驱动类型Air1103设备，uart特殊协议
+    { "DRIVER_TYPE_AIR1103_UART", ROREG_INT(LUAT_AUDIO_DRIVER_TYPE_AIR1103_UART)},
     //@const DATA_CODEC_TYPE_RAW number 编解码器类型RAW, 用于直接播放PCM数据流
     { "DATA_CODEC_TYPE_RAW",			ROREG_INT(LUAT_AUDIO_DATA_CODEC_TYPE_RAW)},
     //@const DATA_CODEC_TYPE_VOIP_PCM number SIP/VoIP专用PCM直通编解码器
@@ -1728,6 +1776,8 @@ static const rotable_Reg_t reg_audio_v2[] =
     { "DRIVER_PARAM_RX_MAX_LEN",			ROREG_INT(LUAT_AUDIO_DRIVER_PARAM_RX_MAX_LEN)},
     //@const DATA_CODEC_PARAM_ENCODE_INPUT_LEN number 编码1帧需要的输入数据长度
     { "DATA_CODEC_PARAM_ENCODE_INPUT_LEN",			ROREG_INT(LUAT_AUDIO_DATA_CODEC_PARAM_ENCODE_INPUT_LEN)},
+    //@const DEVICE_AIR1103 number 外部驱动设备类型Air1103设备，uart特殊协议
+    { "DEVICE_AIR1103", ROREG_INT(LUAT_AUDIO_DRIVER_TYPE_AIR1103_UART)},
 	{ NULL,            ROREG_INT(0)}
 };
 

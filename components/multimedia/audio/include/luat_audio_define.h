@@ -29,6 +29,7 @@ enum {
     LUAT_AUDIO_DRIVER_TYPE_DAC,            /**< DAC 接口驱动（仅播放） */
     LUAT_AUDIO_DRIVER_TYPE_ADC,            /**< ADC 接口驱动（仅录音） */
     LUAT_AUDIO_DRIVER_TYPE_USB,            /**< USB 音频驱动 */
+    LUAT_AUDIO_DRIVER_TYPE_BUS_QTY,
     LUAT_AUDIO_DRIVER_TYPE_DEVICE = 128,    /**< 特殊的外置音频芯片，无法归于常规接口的，比如带数据协议的uart */
     LUAT_AUDIO_DRIVER_TYPE_AIR1103_UART,
     LUAT_AUDIO_DRIVER_TYPE_MAX = 255,            /**< 最大驱动类型 */

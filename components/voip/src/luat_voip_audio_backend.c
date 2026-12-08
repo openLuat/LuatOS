@@ -6,6 +6,9 @@
 #endif
 #include "luat_audio.h"
 #include "luat_mem.h"
+#if defined(LUAT_USE_TC_IOT_VIDEO) && defined(LUAT_USE_VOIP_AUDIO_DAC)
+#include "luat_audio_bk72xx_v2.h"
+#endif
 #ifdef LUAT_USE_VOIP_AEC_SYNC_AUDIO_V2_DAC
 #include "luat_mcu.h"
 #endif
@@ -262,7 +265,7 @@ fail:
 }
 #endif
 
-int voip_audio_backend_start(voip_ctx_t *ctx, uint32_t sample_rate)
+static int start_audio(voip_ctx_t *ctx, uint32_t sample_rate)
 {
     memset(ctx->duplex_play_buf, 0, ctx->frame_bytes * ctx->play_slot_count);
 
@@ -311,7 +314,12 @@ int voip_audio_backend_start(voip_ctx_t *ctx, uint32_t sample_rate)
         luat_audio_record_set_callback(voip_audio_capture_cb);
 #endif
         if (luat_audio_record_and_play(ctx->config.multimedia_id, sample_rate, (const uint8_t *)ctx->duplex_play_buf,
-                                       ctx->frame_bytes, ctx->play_slot_count) != 0) return -1;
+                                       ctx->frame_bytes, ctx->play_slot_count) != 0) {
+#ifdef LUAT_VOIP_USE_RECORD_CALLBACK
+            luat_audio_record_set_callback(NULL);
+#endif
+            return -1;
+        }
         luat_dac_config_t config = {
             .dac_chl = LUAT_DAC_CHL_L, .bits = LUAT_DAC_BITS_16, .samp_rate = sample_rate,
             .luat_dac_event_callback = voip_dac_play_cb, .userdata = ctx
@@ -331,6 +339,18 @@ int voip_audio_backend_start(voip_ctx_t *ctx, uint32_t sample_rate)
     return 0;
 #else
     return -1;
+#endif
+}
+
+int voip_audio_backend_start(voip_ctx_t *ctx, uint32_t sample_rate)
+{
+#if defined(LUAT_USE_TC_IOT_VIDEO) && defined(LUAT_USE_VOIP_AUDIO_DAC)
+    if (luat_bk72xx_speech_claim(luat_audio_voip_dac_done_cb)) return -1;
+    int ret = start_audio(ctx, sample_rate);
+    if (ret) luat_bk72xx_speech_release(luat_audio_voip_dac_done_cb);
+    return ret;
+#else
+    return start_audio(ctx, sample_rate);
 #endif
 }
 
@@ -373,4 +393,7 @@ void voip_audio_backend_stop(voip_ctx_t *ctx)
 #endif
     ctx->audio_backend = VOIP_AUDIO_BACKEND_NONE;
     ctx->audio_started = 0;
+#if defined(LUAT_USE_TC_IOT_VIDEO) && defined(LUAT_USE_VOIP_AUDIO_DAC)
+    luat_bk72xx_speech_release(luat_audio_voip_dac_done_cb);
+#endif
 }

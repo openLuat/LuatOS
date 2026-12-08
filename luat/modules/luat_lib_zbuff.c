@@ -1634,11 +1634,13 @@ static const luaL_Reg lib_zbuff[] = {
     {"writeF64", l_zbuff_write_f64},
     {"toStr", l_zbuff_toStr},
     {"len", l_zbuff_len},
+#if !defined(LUAT_CONF_ZBUFF_LITE)
     {"setFrameBuffer", l_zbuff_set_frame_buffer},
     {"pixel", l_zbuff_pixel},
     {"drawLine", l_zbuff_draw_line},
     {"drawRect", l_zbuff_draw_rectangle},
     {"drawCircle", l_zbuff_draw_circle},
+#endif
     //{"__index", l_zbuff_index},
     //{"__len", l_zbuff_len},
     //{"__newindex", l_zbuff_newindex},

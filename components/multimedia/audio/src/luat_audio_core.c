@@ -167,6 +167,7 @@ LUAT_WEAK __LUAT_C_CODE_IN_ISR__ void luat_audio_driver_event_callback(uint32_t 
 						_luat_audio.current_request_block->error_record_overflow = 1;
 					}
 					_luat_audio.current_request_block->record_callback_bytes += param;
+					// LLOGC(luat_audio_debug_flag, "record save %u/%u/%u", param, _luat_audio.current_request_block->record_callback_bytes, _luat_audio.current_request_block->record_fifo_enough_data_level);
 					if (_luat_audio.current_request_block->record_callback_bytes >= _luat_audio.current_request_block->record_fifo_enough_data_level) {	// 录音数据足够，发送事件
 						luat_rtos_event_send(_luat_audio.common_task_handle, LUAT_AUDIO_EV_RX_ENOUGH_DATA, (uint32_t)ctrl, ctrl->current_play_cnt, 0, 0);
 						_luat_audio.current_request_block->record_callback_bytes = 0;
@@ -973,7 +974,10 @@ static void luat_audio_common_task(void *param)
 					if (!request_block->record_save_fifo) {
 						LLOGE("request id %d record save fifo is null", request_block->request_id);
 					} else {
-						if ( !request_block->data_channel->driver_ctrl->opts->is_self_aec && (request_block->echo_ctx || request_block->preprocess_ctx) && !request_block->record_codec.opts->support_encode_with_sync_output_ref) {
+						if (request_block->data_channel->driver_ctrl->opts->is_self_aec) {
+							temp_record_buffer.data = request_block->record_codec.input_buffer;
+							luat_audio_data_codec_encode_once(&request_block->record_codec, &temp_record_buffer, NULL, request_block->record_save_fifo);
+						} else if ((request_block->echo_ctx || request_block->preprocess_ctx) && !request_block->record_codec.opts->support_encode_with_sync_output_ref) {
 							request_block->dsp.opts->process(&request_block->dsp, &request_block->record_codec.common_param,
 								request_block->echo_ctx, request_block->preprocess_ctx,
 								temp_record_buffer.data, is_need_ref_data?temp_ref_buffer.data:NULL, (uint32_t *)request_block->record_codec.input_buffer);
@@ -988,6 +992,7 @@ static void luat_audio_common_task(void *param)
 					}
 				}
 				if (!request_block->is_record_need_stop) {
+					//LLOGC(luat_audio_debug_flag, "record deal_bytes: %d, deal_frame_cnt: %d", deal_bytes, deal_frame_cnt);
 					request_block->cb(LUAT_AUDIO_REQUEST_EVENT_GET_NEW_DATA, NULL, deal_bytes, request_block);
 				}
 				if (request_block->extern_record_source) {

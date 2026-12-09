@@ -192,13 +192,10 @@ local function on_get_focus()
         build_ui()
     end
 end
-local function on_lose_focus() device_info.close_editor() end
-
 local function open_handler()
     window_id = exwin.open({
         on_create = on_create,
         on_destroy = on_destroy,
-        on_lose_focus = on_lose_focus,
         on_get_focus = on_get_focus,
     })
 end

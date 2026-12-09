@@ -1,55 +1,23 @@
--- 设置首页嵌入式设备信息卡，复用设备信息事件和名称编辑弹窗。
+-- 设置首页嵌入式设备信息卡：只读展示，无编辑项
+-- 型号短名与业务层同源（见 settings_about_app.model_name），这里只做预填避免闪长名
 local theme = require "ui_theme"
-
-local main_container = nil
-local edit_win = nil
-local name_input = nil
-local soft_keyboard = nil
-
-local sw, sh = 480, 800
+local about_app = require "settings_about_app"
 
 -- 字段 -> 值标签的更新函数（行是在 build_info_list 里建的，这里存闭包）
 local value_setters = {}
--- 字段 -> 当前显示值（点「设备名称」时作为输入框初值，避免拿到截断后的文本）
-local current_values = {}
 
--- 清理软键盘并置空弹窗引用（不负责删窗体；删窗体走 close_edit_dialog 或 C 侧关闭回调）
-local function cleanup_edit_dialog()
-    local kb = soft_keyboard
-    soft_keyboard = nil
-    if kb and not kb:is_destroyed() then
-        pcall(kb.hide, kb)
-        pcall(kb.destroy, kb)
-    end
-    edit_win = nil
-    name_input = nil
-end
-
--- 关闭编辑弹窗（取消/保存/失焦/页面销毁统一入口，各步容错互不影响）
-local function close_edit_dialog()
-    local win = edit_win
-    cleanup_edit_dialog()
-    if win and not win:is_destroyed() then
-        pcall(win.close, win)
-    end
-end
-
---[[可展示的信息行。lines = 该值最多占几行（决定行高与截断预算）]]
+--[[可展示的信息行。lines = 该值最多占几行（决定行高与截断预算）
+field 与 ABOUT_DEVICE_INFO 的键同名，改文案只动 key，不动 field：
+  kernel  = 内核固件（LuatOS-SoC_V1031_Air1603_102），lines = 2
+  version = 脚本项目版本（main.lua 的 VERSION，001.999.007），lines = 1]]
 local ITEMS = {
-    { key = "设备名称", field = "device_name", hint = "点此修改", lines = 1, placeholder = "--" },
-    { key = "设备型号", field = "model",       lines = 2, placeholder = "--" },
-    { key = "设备ID",   field = "unique_id",   lines = 2, placeholder = "--" },
-    { key = "固件版本", field = "version",     lines = 1, placeholder = "--" },
-    { key = "内核版本", field = "kernel",      lines = 2, placeholder = "--" },
-    { key = "主控芯片", field = "chip",        lines = 1, placeholder = "--" },
-    { key = "屏幕分辨率", field = "resolution", lines = 1, placeholder = "--" },
+    { key = "设备型号",     field = "model",       lines = 1, placeholder = "--" },
+    { key = "设备ID",       field = "unique_id",   lines = 2, placeholder = "--" },
+    { key = "内核固件",     field = "kernel",      lines = 2, placeholder = "--" },
+    { key = "脚本项目版本", field = "version",     lines = 1, placeholder = "--" },
+    { key = "主控芯片",     field = "chip",        lines = 1, placeholder = "--" },
+    { key = "屏幕分辨率",   field = "resolution",  lines = 1, placeholder = "--" },
 }
-
-local function update_screen_size()
-    sw, sh = screen_w or 480, screen_h or 800
-    -- 宽屏有左栏时收窄到右侧内容区（窄屏原样返回）
-    sw, sh = theme.content_fit(sw, sh)
-end
 
 --[[按「可用宽度 x 行数」截断文本，超长补 ASCII 的 "..."。
 不用省略号 U+2026：内置 hzfont 没有这个字形，会渲染成方框。]]
@@ -86,8 +54,19 @@ local function build_info_list(parent, x, y, w, h)
     local fs_val   = math.max(theme.FONT_MIN, theme.fs("label"))
     local key_lh   = fs_key + 3            -- hzfont 行高 = 字号 + 3
     local val_lh   = fs_val + 3
-    local key_w    = theme.text_width("屏幕分辨率", fs_key)
+    -- 键列宽取「最长的那一条」，不要写死某个字面量：加字段时写死的那份会把值列挤左，
+    -- 长键压到值上（原来固定用 "屏幕分辨率" 5 字，现最长的 "脚本项目版本" 是 6 字）。
+    local key_w    = 0
+    for _, it in ipairs(ITEMS) do
+        local kw = theme.text_width(it.key, fs_key)
+        if kw > key_w then key_w = kw end
+    end
     local value_x  = pad + key_w + theme.dp(12)
+    --[[键列标签要比 text_width 估算再宽一点，多出来的塞进 12dp 的列间隙里（值列起点不动）。
+    text_width 是「CJK 按 1.0 x 字号」的估算，真机 hzfont 的 adv_w 直接取字形位图宽度，
+    个别字会多出 1~2px；标签宽正好等于估算值时，超出的那 1~2px 会让整串换行，
+    而键列高只有一行（key_lh）—— 最后一两个字就被裁掉，看起来像「文案少了一个字」。]]
+    local key_label_w = key_w + theme.dp(6)
     local value_w  = inner_w - pad - value_x
 
     -- 先算总高：每行 = 上下内边距 + 键行 + 间隙 + 值行*行数
@@ -108,19 +87,17 @@ local function build_info_list(parent, x, y, w, h)
         local row = theme.box(card, {
             x = 0, y = cy, w = inner_w, h = row_h,
             color = theme.C.black, opa = 0,
-            on_click = it.on_click,
         })
 
         theme.label(row, {
             x = pad, y = math.floor((row_h - key_lh) / 2),
-            w = key_w, h = key_lh,
+            w = key_label_w, h = key_lh,
             text = it.key, px_size = fs_key,
             color = theme.C.t3, align = airui.TEXT_ALIGN_LEFT,
         })
         local value_label
         local lines = it.lines or 1
         local function set_value(text)
-            current_values[it.field] = tostring(text or "")
             local display_text = fit_value(text, value_w, fs_val, lines)
             local shown_lines = math.min(lines, theme.text_lines(display_text, value_w, fs_val))
             local value_h = val_lh * shown_lines
@@ -144,132 +121,8 @@ local function build_info_list(parent, x, y, w, h)
     return card, card_h
 end
 
---[[更改设备名称弹窗：配色全部走令牌（原先把标题色写死成纯白，
-浅色主题下白字压白底直接看不见）
-
-v3.1 尺寸重排（与 settings_auto_win 的弹窗口径一致）：
-1) 标题栏要占掉弹窗高度：airui.win 的内容区 = win_h - header_height，win_h 是
-   「标题栏 + 内容」的总高。以前拿 win_h(224) 当内容高来排输入框/按钮，按钮
-   (y + 44) 正好探出内容区 48px（ = 标题栏高），看上去就是「没考虑标题栏、
-   按钮飞出弹窗」。现在 win_h = header_h + content_h，按钮按真实内容高贴底排。
-2) style 加 content_pad = 0：子元素相对内容区 (0,0) 摆放（不传时有默认内边距，
-   实际可用区还要再缩一圈），边距全部自己掌控。
-3) 倒角安全边距：内容边距不小于弹窗圆角 radius，按钮/输入框的方角就不会被
-   弹窗圆角切进内容里，圆角边缘不再难看。]]
-local function create_edit_win(device_name)
-    local header_h = theme.dp(48)
-    local radius   = theme.r("md")
-    local pad      = math.max(theme.dp(18), radius)   -- 倒角安全边距
-    local win_w = math.min(math.floor(sw * 0.84), theme.dp(560))
-    if win_w < theme.dp(220) then win_w = sw - theme.dp(20) end
-
-    local input_h = theme.dp(56)
-    local btn_h   = theme.dp(44)
-
-    --[[内容区高度 = 上边距 + 输入框 + 间距 + 按钮 + 下边距；弹窗总高再加上标题栏。
-    最低支持 480×800 / 800×480，该尺寸恒放得下 —— 针对小屏机型的压缩兜底已随
-    小屏支持一并移除。按钮贴内容区底边（下边距 = pad，倒角安全），输入框顶对齐。]]
-    local content_h = pad + input_h + theme.dp(20) + btn_h + pad
-    local win_h = header_h + content_h
-    local btn_y = content_h - pad - btn_h
-
-    --[[弹窗定位：按钮贴内容区底边，整窗必须避开软键盘弹起占住的屏幕底部区域
-    （键盘 + 输入预览条 + 拼音候选栏，按键盘高再留 dp(96) 余量）。原来用
-    auto_center 垂直居中，键盘弹出后正好盖住取消/保存，点击落到按键上，
-    弹窗无法关闭。放不下时贴顶显示（按钮在上沿，键盘只能盖到窗体下沿）。]]
-    local kb_stack_h = math.floor(200 * (_G.density_scale or 1.0)) + theme.dp(96)
-    local win_x = math.floor((sw - win_w) / 2)
-    local win_y = math.floor((sh - win_h) / 2)
-    if win_y + win_h > sh - kb_stack_h then
-        win_y = sh - kb_stack_h - win_h
-    end
-    if win_y < theme.dp(8) then win_y = theme.dp(8) end
-
-    --[[键盘统一规范（与 wifi 密码键盘一致）：
-        parent 必须是「宽 = 内容区宽」的本页根容器 —— 拼音候选栏与输入预览框
-        都由 C 侧建在键盘的父对象上、宽度取父宽的 100%（整屏宽就会左右超出键盘）；
-        挂在屏幕根上还会变成「整屏底部居中」，与内容区错开且不随页面销毁。
-        y 固定 0（相对父容器底部居中），高度统一 dp(200)，全部带 preview 输入预览条。]]
-    soft_keyboard = theme.keyboard({
-        parent = main_container,
-        x = 0, y = 0,
-        w = sw, h = math.floor(200 * _G.density_scale),
-        mode = "text",
-        auto_hide = true,
-        preview = true,
-        on_commit = function(self) self:hide() end,
-    })
-
-    edit_win = airui.win({
-        parent = main_container,
-        title = "更改设备名称",
-        x = win_x, y = win_y,
-        w = win_w, h = win_h,
-        close_btn = false,
-        style = {
-            bg_color = theme.C.dialog,
-            header_bg_color = theme.C.panel_hi,
-            content_bg_color = theme.C.dialog,
-            title_text_color = theme.C.t1,
-            radius = radius,
-            title_align = airui.TEXT_ALIGN_CENTER,
-            header_height = header_h,
-            content_pad = 0,
-        },
-        on_close = function(self)
-            log.info("settings_about", "编辑窗口已关闭")
-            cleanup_edit_dialog()
-        end
-    })
-
-    -- 以下子元素均相对内容区 (0,0) 布局（content_pad = 0）
-    name_input = theme.input({
-        parent = edit_win,
-        x = pad, y = pad,
-        w = win_w - 2 * pad, h = input_h,
-        text = device_name or "",
-        placeholder = "请输入设备名称",
-        max_len = 32,
-        mode = "text",
-        px_size = theme.fs("h3"),
-        keyboard = soft_keyboard,
-    })
-
-    local btn_w = math.floor((win_w - 3 * pad) / 2)
-    if btn_w < theme.dp(60) then btn_w = theme.dp(60) end
-
-    theme.ghost_button(edit_win, {
-        x = pad, y = btn_y, w = btn_w, h = btn_h,
-        text = "取消", size = 14,
-        on_click = function() close_edit_dialog() end,
-    })
-    theme.button(edit_win, {
-        x = pad * 2 + btn_w, y = btn_y, w = btn_w, h = btn_h,
-        text = "保存", size = 14,
-        bg = theme.C.primary, fg = theme.C.on_primary,
-        on_click = function()
-            local new_name = name_input and name_input:get_text() or ""
-            if new_name and #new_name > 0 then
-                if value_setters.device_name then value_setters.device_name(new_name) end
-                sys.publish("CONFIG_SET_DEVICE_NAME", new_name)
-                close_edit_dialog()
-                airui.msgbox({
-                    title = "提示", text = "设备名称已保存", buttons = {"确定"},
-                    on_action = function(self) self:hide() end,
-                })
-            else
-                airui.msgbox({
-                    title = "提示", text = "设备名称不能为空", buttons = {"确定"},
-                    on_action = function(self) self:hide() end,
-                })
-            end
-        end,
-    })
-end
-
 local function on_device_info(info)
     if not info then return end
-    if info.device_name and value_setters.device_name then value_setters.device_name(info.device_name) end
     if info.model and value_setters.model then value_setters.model(info.model) end
     if info.unique_id and value_setters.unique_id then value_setters.unique_id(info.unique_id) end
     if info.kernel and value_setters.kernel then value_setters.kernel(info.kernel) end
@@ -279,18 +132,9 @@ local function on_device_info(info)
     log.info("settings_about", "UI更新设备信息")
 end
 
-local function on_device_name(device_name)
-    if value_setters.device_name then value_setters.device_name(device_name) end
-    log.info("settings_about", "更新设备名称", device_name)
-end
-
 local M = {}
 function M.mount(root, x, y, w, h, parent)
-    main_container = root
-    update_screen_size()
     value_setters = {}
-    current_values = {}
-    ITEMS[1].on_click = function() create_edit_win(current_values.device_name or "") end
     local host = parent or root
     if h then
         host = theme.box(host, {
@@ -301,25 +145,18 @@ function M.mount(root, x, y, w, h, parent)
     end
     local _, card_h = build_info_list(host, x, y, w, h)
     local cfg = _G.project_config or {}
+    -- 型号与业务层同源：短名 Air8607 / Air8607A / Air8607W（见 settings_about_app.model_name）
     on_device_info({
-        device_name = "合宙引擎主机" .. (cfg.chip or ""):gsub("^Air", ""),
-        model = cfg.name or "--", chip = cfg.chip or "--",
+        model = about_app.model_name(), chip = cfg.chip or "--",
         resolution = string.format("%d × %d", screen_w or 480, screen_h or 800),
     })
     sys.subscribe("ABOUT_DEVICE_INFO", on_device_info)
-    sys.subscribe("CONFIG_DEVICE_NAME_VALUE", on_device_name)
     sys.publish("ABOUT_DEVICE_GET_INFO")
-    sys.publish("CONFIG_GET_DEVICE_NAME")
     return card_h
 end
 
 function M.unmount()
     sys.unsubscribe("ABOUT_DEVICE_INFO", on_device_info)
-    sys.unsubscribe("CONFIG_DEVICE_NAME_VALUE", on_device_name)
-    close_edit_dialog()
-    main_container = nil
     value_setters = {}
-    current_values = {}
 end
-M.close_editor = close_edit_dialog
 return M

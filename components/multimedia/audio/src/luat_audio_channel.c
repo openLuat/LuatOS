@@ -684,7 +684,7 @@ int luat_audio_channel_write_data(luat_audio_channel_t *channel, luat_buffer_t *
             int ret;
             while (finish_bytes < len_bytes) {
                 deal_bytes = (len_bytes - finish_bytes) > resample_op->input_bytes_max ? resample_op->input_bytes_max : (len_bytes - finish_bytes);
-                ret = _audio_channel_resample(channel, resample_op, final_data + finish_bytes, deal_bytes, &resample_used_bytes, &resample_out_bytes);              
+                ret = _audio_channel_resample(channel, resample_op, (uint8_t *)final_data + finish_bytes, deal_bytes, &resample_used_bytes, &resample_out_bytes);
                 if (ret) {
                     LLOGE("resample failed ,use blank data");
                     finish_bytes += deal_bytes;

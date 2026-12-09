@@ -124,6 +124,14 @@ J101 同一组引脚既能走 TTL 也能走 RS232，单板只贴一条支路，�
 > `实装内核 LuatOS-SoC_xxx_Air1101 出货基线 LuatOS-SoC_V1034_Air1101_102.soc`；
 > 刷错底包（BSP 不含 `Air1101`）会变成 `实装内核与出货基线不一致` 的 warn，界面显示不受影响。
 
+**设置页真机确认**（7 寸 1024×600 电阻屏，`K8801_232_RTP_7_1024x600_1`）：
+
+![设置页设备信息](docs/settings_page.jpg)
+
+真机为宽屏布局：左侧导航栏（显示亮度 / 设置当前时间 / 主题风格 / 存储和内存 / 关于设置），
+右侧「设备信息」卡五行依次是设备型号、主控芯片、内核固件、脚本项目版本、屏幕分辨率。
+五行值与 `PROJECT` / `VERSION` / `cfg.kernel_fw` 完全一致，即本文件上文三张对照表的实物落地。
+
 ---
 
 ## 三、目录结构
@@ -145,6 +153,8 @@ Air8801/
         │   └── settings/               # 设置项业务层（关于/显示/存储/内存/时间）
         ├── config/air8801_config.lua   # 屏幕 profile（分辨率/时序/字号）+ 触摸 + 板级引脚（唯一硬件数据源）
         ├── core/platform_loader.lua    # PROJECT → parse_model() → air8801_config.load + 板级输出上电
+        ├── docs/
+        │   └── settings_page.jpg       # 设置页真机照片（文档用，不参与烧录）
         ├── drv/
         │   ├── lcd/
         │   │   ├── lcd_common.lua      # LCD/TP 驱动加载 + AirUI 分段初始化 + 密度缩放
@@ -159,6 +169,7 @@ Air8801/
 > 工程只保留烧录所需内容：`factory/` 一个目录 + 两份现成的 `fruit*.hzv`。
 > 视频生成脚本与原始片（`hzv_mini.py` / `fruit_full.hzv` / `serial_echo.py`）已从工程移除，
 > 仓库里的 `fruit.hzv` / `fruit_hd.hzv` 是成品，直接烧即可。
+> `docs/` 只放文档图片（真机照片），**不参与烧录**，LuaTools 添加脚本文件时不用勾选。
 
 ---
 

@@ -270,7 +270,7 @@ return {
 | 存储信息 | `app/settings/settings_storage_app.lua` | 多挂载点容量采集 + 快速/全量双通道 |
 | 内存信息 | `app/settings/settings_memory_app.lua` | 系统/LuaVM/PSRAM 内存采集 |
 | 存储优先级 | `app/settings/storage_pri_app.lua` | 外部应用安装位置优先级管理 |
-| 设备信息 | `app/settings/settings_about_app.lua` | 型号/唯一ID/固件版本采集 |
+| 设备信息 | `app/settings/settings_about_app.lua` | 型号(校准区)/唯一ID/主控芯片(读硬件)/固件版本/分辨率采集 |
 
 ### 6.5 UI 页面
 
@@ -283,7 +283,7 @@ return {
 | 存储页 | `ui/settings/settings_storage_win.lua` | 文件系统容量 + 内存占用（6 卡片，两阶段加载） |
 | 存储优先级 | `ui/settings/storage_pri_win.lua` | 拖拽排序应用安装位置 |
 | 声音设置 | `ui/settings/settings_sound_win.lua` | 蜂鸣器开关/音量/时长 |
-| 关于设备 | `ui/settings/settings_about_win.lua` | 设备名称/型号/ID/版本 |
+| 设备信息卡 | `ui/settings/settings_about_win.lua` | 设置首页右侧卡片：设备型号/设备ID/主控芯片/固件版本(内核+脚本)/屏幕分辨率 |
 | IOT 账号 | `ui/settings/settings_iot_win.lua` | 登录/登出/账号信息 |
 | 系统更新 | `ui/settings/settings_fota_win.lua` | 固件版本检查与更新 |
 | WiFi 列表 | `ui/wifi/wifi_list_win.lua` | 开关/扫描/网络列表 |

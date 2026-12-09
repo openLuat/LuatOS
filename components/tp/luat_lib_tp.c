@@ -53,6 +53,7 @@ static const tp_reg_t tp_regs[] = {
     {"ns2009", &tp_config_ns2009},
 	{"st7232",  &tp_config_st7232},
     {"st7102", &tp_config_st7102},
+    {"ft8201v", &tp_config_ft8201v},
     {"ft8756", &tp_config_ft8756},
     #endif
     #endif
@@ -138,7 +139,7 @@ int l_tp_callback(luat_tp_config_t* luat_tp_config, luat_tp_data_t* luat_tp_data
 /*
 触摸初始化
 @api tp.init(tp, args)
-@string 触摸芯片型号，当前支持：<br>gt911 <br>gt9157 <br>jd9261t <br>st7102
+@string 触摸芯片型号，当前支持：<br>gt911 <br>gt9157 <br>jd9261t <br>st7102 <br>ft8201v (I2C, 10 points)
 @table 附加参数,与具体设备有关：<br>port 驱动方式<br>port：硬件i2c端口,例如0,1,2...如果为软件i2c对象<br>pin_rst：复位引脚<br>pin_int：中断引脚<br>w:宽度(可选,默认会寻找已初始化的lcd的数据)<br>h:高度(可选,默认会寻找已初始化的lcd的数据)<br>direction:方向(可选,默认会寻找已初始化的lcd的数据)
 @function 回调函数(可选,使用lvgl时可不传入,lvgl会自动处理), 回调参数: <br>tp_device: userdata tp.init返回的触摸设备对象 <br>tp_data: table 触摸数据,内部为多个触摸点数据的表,每个表中包括参数有: event: number 触摸事件,见文档上方的触摸事件常量 x: number 触摸位置x坐标 y: number 触摸位置y坐标 timestamp: number 时间戳
 @return userdata tp_device:触摸设备对象

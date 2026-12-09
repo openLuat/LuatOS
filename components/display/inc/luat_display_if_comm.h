@@ -22,6 +22,7 @@ int rgb_spi_panel_send_sequence(struct luat_display_panel *panel, const unsigned
  * DSI面板操作接口
  ******************************************************/
 int dsi_panel_send_sequence(struct luat_display_panel *panel, const unsigned char *data, uint32_t len);
+int dsi_panel_send_generic(struct luat_display_panel *panel, const unsigned char *data, uint32_t len);
 
 /*****************************************************
  * SPI面板操作接口

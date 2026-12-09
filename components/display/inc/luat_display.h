@@ -124,6 +124,9 @@ enum dsi_mode {
     DSI_CLOCK_NON_CONTINUOUS = (1 << 4),
 };
 
+/* Host 在面板复位及初始化命令期间让时钟线保持 LP-11，视频启动时再切 HS。 */
+#define LUAT_DSI_INIT_LP11 (1u << 5)
+
 /*DSI数据格式*/
 enum dsi_format {
     DSI_FMT_RGB888 = 0,

@@ -18,6 +18,15 @@ LUAT_WEAK int dsi_panel_send_sequence(struct luat_display_panel *panel, const un
 }
 
 
+/* Generic Write 的包类型与 DCS 不同，需要 BSP 提供对应传输。 */
+LUAT_WEAK int dsi_panel_send_generic(struct luat_display_panel *panel, const unsigned char *data, uint32_t len)
+{
+    (void)panel;
+    (void)data;
+    (void)len;
+    return -1;
+}
+
 /*显示缓冲区探测*/
 LUAT_WEAK int dsi_fb_probe(struct luat_display_panel *panel, struct luat_display_fb_info *info)
 {

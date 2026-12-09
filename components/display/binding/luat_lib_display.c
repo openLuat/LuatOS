@@ -228,6 +228,7 @@ static const display_panel_reg_t panel_regs[] =
     {"ili9881c","dsi",  &dsi_panel_ili9881c},
     {"hx8279",  "dsi",  &dsi_panel_hx8279},
     {"ft8201p", "dsi",  &dsi_panel_ft8201p},
+    {"ft8201v", "dsi",  &dsi_panel_ft8201v},
     {"jd9168s", "dsi",  &dsi_panel_jd9168s},
     {"ft8756",  "dsi",  &dsi_panel_ft8756},
 #endif

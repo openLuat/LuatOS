@@ -253,7 +253,8 @@ int luat_display_init(struct luat_display *disp)
     /*初始化面板*/
     ret = disp->panel->panel_funcs->panel_init(disp->panel);
     if (ret) {
-        LLOGW("panel_init failed, ret = %d", ret);
+        LLOGE("panel_init failed, ret = %d", ret);
+        return ret;
     }
 
     /*面板初始化完成后才启动接口输出（DSI 需要先下发面板命令，再开视频流）*/

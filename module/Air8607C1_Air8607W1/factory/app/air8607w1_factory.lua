@@ -91,6 +91,9 @@ function M.sd_test(verify)
 end
 
 function M.dac_test(session)
+    -- 双重保护：只有带喇叭的底板（W3/W4）才允许拉起功放脚。
+    -- W1/W2/S1/S2 的 GPIO73 是蜂鸣器 BUZ1，误拉高会顶住膜片（发闷/异响）。
+    if not baseboard.supports("dac") then return false, "当前底板没有喇叭" end
     if not (audio_v2 and audio_v2.tts) then return false, "底包缺少 DAC/TTS 支持" end
     local dac = cfg.dac
     local req, ended, enabled

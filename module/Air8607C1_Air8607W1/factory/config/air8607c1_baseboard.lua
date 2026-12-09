@@ -25,9 +25,15 @@ function M.supports(id)
     if id == "wifi" or id == "wifi_dl" then return model.wifi end
     if id == "ttl" or id == "rs232" then return model.uart2 == id end
     if id == "buzzer" then return model.audio == id end
-    -- DAC 喇叭：audio 为 dac 的底板自带；其余底板用 dac = true 声明 J102 喇叭通路
-    if id == "dac" then return model.dac == true or model.audio == "dac" end
+    -- DAC 喇叭：只有 audio 为 dac 的底板（W3/W4）才带 J102 喇叭通路。
+    -- W1/W2/S1/S2 只有无源蜂鸣器，没有喇叭，不给音量/播放能力。
+    if id == "dac" then return model.audio == "dac" end
     return true
+end
+
+--[[当前底板是否有喇叭（DAC/PA 输出）]]
+function M.has_speaker()
+    return M.supports("dac")
 end
 
 function M.save(name)

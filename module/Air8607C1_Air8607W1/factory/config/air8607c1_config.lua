@@ -15,9 +15,10 @@ return {
     },
     default_expansion_model = "Air8607W1",
     -- AIR8607W1_V0 第 2 页的装配表。SD/TF、UVC 和隔离 RS485 为共用测试。
-    -- dac = 该底板另有 J102 喇叭通路，可与本机蜂鸣器并存（audio 仍为其主音频器件）
+    -- audio 为本机主音频器件：W1/W2/S1/S2 只有无源蜂鸣器，没有喇叭；
+    -- W3/W4 是内置 DAC + PA，J102 喇叭通路随底板自带。
     expansion_models = {
-        {name = "Air8607W1", wifi = true,  uart2 = "ttl",   audio = "buzzer", dac = true},
+        {name = "Air8607W1", wifi = true,  uart2 = "ttl",   audio = "buzzer"},
         {name = "Air8607W2", wifi = true,  uart2 = "rs232", audio = "buzzer"},
         {name = "Air8607W3", wifi = true,  uart2 = "rs232", audio = "dac"},
         {name = "Air8607W4", wifi = true,  uart2 = "rs232", audio = "dac"},

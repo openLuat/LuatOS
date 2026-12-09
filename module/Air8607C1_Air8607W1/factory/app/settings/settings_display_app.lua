@@ -68,13 +68,24 @@ end
 local audio_hw = require "audio_hw"
 -- 音量/静音统一生效点：经全局消息 AUDIO_CFG_SYNC 同步到 exaudio.vol 与 DAC 数字增益两处
 
--- 支持 audio 功能（hw.audio 已配置）即默认开启音量调节，不设配置开关
 local FSKV_VOLUME = "media_volume"            -- 媒体音量 fskv 持久化键
 local FSKV_BRIGHTNESS = "display_brightness"  -- 背光亮度 fskv 持久化键
 local DEFAULT_VOLUME = 9             -- 默认媒体音量 (0-100)
 
+--[[媒体音量只对「有喇叭」的底板开放：hw.audio 存在 且 当前底板支持 DAC 喇叭
+（W1/W2/S1/S2 只有无源蜂鸣器，没有喇叭）。底板能力读不到时退回「只看 hw.audio」。]]
 local ac = cfg and cfg.hw and cfg.hw.audio
-local has_audio = ac ~= nil
+local has_speaker = false
+if ac then
+    local ok, baseboard = pcall(require, "air8607c1_baseboard")
+    if ok and baseboard and baseboard.has_speaker then
+        local ok2, spk = pcall(baseboard.has_speaker)
+        has_speaker = ok2 and spk == true
+    else
+        has_speaker = true
+    end
+end
+local has_audio = ac ~= nil and has_speaker
 local current_volume = (ac and ac.play_vol) or DEFAULT_VOLUME
 local restored_brightness = false  -- 亮度恢复完成标志（幂等）
 local restored_volume = false      -- 音量恢复完成标志（幂等）

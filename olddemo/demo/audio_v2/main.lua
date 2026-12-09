@@ -140,13 +140,17 @@ function audio_setup_air780ehm_evb()
     --es8311.standby(i2c_id)
 end
 
+function audio_setup_air1103(uart_id)
+    audio_v2.regsiter_device(audio_v2.DEVICE_AIR1103, true, uart_id)
+end
+
 local function play_task()
 
     -- audio_setup_1601_evb()
     -- audio_setup_air780ehm_evb()
     -- audio_setup_8101()
-    audio_setup_1602_engine_v0004()
-
+    -- audio_setup_1602_engine_v0004()
+    audio_setup_air1103(2)
     local line, fd = nil, nil
     local amrs = {"/luadb/alipay.amr", "/luadb/2.amr", "/luadb/10.amr", "/luadb/yuan.amr"}
     local file_data, no_error, next_pos, need_len, sample_rate, data_bits, channel_nums, is_signed, result

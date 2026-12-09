@@ -1,7 +1,6 @@
-#include "luat_audio_define.h"
-#include "luat_audio_dsp.h"
 #include "luat_base.h"
 #include "luat_audio_core.h"
+#include "luat_audio_dsp.h"
 #include "luat_common_api.h"
 #include "luat_fs.h"
 #include "luat_rtos.h"

@@ -72,7 +72,6 @@ local function build_info_card(parent, x, y, w, h)
         { "设备型号", cfg.name or "--" },
         { "主控芯片", cfg.chip or "--" },
         { "固件版本", VERSION or "--" },
-        { "底板型号", cfg.baseboard or "--" },
         { "屏幕分辨率", string.format("%d × %d", scr_w, scr_h) },
     }
 

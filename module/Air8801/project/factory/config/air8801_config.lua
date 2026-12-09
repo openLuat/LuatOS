@@ -52,9 +52,14 @@ local TOUCH_LABEL = {resistive = "电阻触摸", capacitive = "电容触摸", no
 local SCREEN_LABEL = {LCD = "裸屏", CTP = "电容触摸", RTP = "电阻触摸"}
 
 local M = {
+    -- name 在 load() 里会被完整型号（K8801_232_RTP_7_1024x600_1，即 PROJECT）覆盖，
+    -- 桌面状态栏、设置页「设备型号」、关于页「设备型号」都显示它，三处同一个值。
     name = "K8801",
     baseboard = "K8801 V0",
-    chip = "Air1101 / CCM4211",
+    chip = "Air1101",
+    -- 内核固件名 == LuaTools 里选的那个整包 .soc 文件名。
+    -- 运行时校验见下方 kernel_firmware_name / check_kernel_firmware；这个值是界面显示的唯一真源。
+    kernel_fw = "LuatOS-SoC_V1034_Air1101_102.soc",
     features = {other_func = true},
     ui = {show_other_func = true},
     network = {},
@@ -85,6 +90,35 @@ local M = {
 
 -- PROJECT 未命中时的回退值（platform_loader 读这里）
 M.factory_default = FACTORY_DEFAULT
+
+--[[内核固件名（界面「内核固件」一行显示的就是 LuaTools 里烧的那个整包 .soc 文件名）
+
+只能以 M.kernel_fw 为准，不能用运行时 API 拼：
+  rtos.firmware() 返回 "LuatOS-SoC_<版本>_<BSP>"（内核源码 luat_lib_rtos.c 的
+  l_rtos_firmware），例如 "LuatOS-SoC_V1034_Air1101"，**不含**整包名尾部的发布号；
+  rtos.version(true) 的第二个返回值是固件能力类型号（日志里的 firmware[114] HZFONT /
+  firmware[123] LARGE_FS），按它拼会得到 "LuatOS-SoC_V1034_Air1101_114.soc"，是错的。
+运行期只用来做一致性校验，见 check_kernel_firmware()。]]
+function M.kernel_firmware_name()
+    return M.kernel_fw or "--"
+end
+
+--[[刷机后用 rtos.firmware() 核对实装内核与出货基线是否同族。
+
+只在开机时打一行日志，不阻断、不改界面显示：底包刷错（例如烧成别的 BSP）时，
+产线能在这行 warn 里看到，而「内核固件」一行仍显示应当烧的那个整包名。]]
+function M.check_kernel_firmware()
+    local ok, fw = pcall(rtos.firmware)
+    if not ok or type(fw) ~= "string" or fw == "" then return end
+    if fw:find("_PC") then return end -- 模拟器，无参考意义
+    local chip = M.chip or ""
+    if chip == "" or fw:find(chip, 1, true) then
+        log.info("air8801_config", "实装内核", fw, "出货基线", M.kernel_fw)
+    else
+        log.warn("air8801_config", "实装内核与出货基线不一致", fw,
+            "期望含", chip, "基线", M.kernel_fw, "请确认底包刷对")
+    end
+end
 
 local VALID_TOUCH = {resistive = true, capacitive = true, none = true}
 
@@ -145,8 +179,11 @@ function M.load(panel, touch, opts)
     log.info("air8801_config", "串口通道", mode,
         mode == "rs232" and "U232 实贴 · GPIO12 供电" or "J101 直出 TTL · GPIO12 保持低")
 
+    -- 核对实装内核与出货基线（只打日志，不影响界面显示）
+    M.check_kernel_firmware()
+
     local p = M.panels[panel]
-    -- 设备型号直接显示完整型号（K8801_TTL_RTP_7_1024x600_1），产线一眼看出实装配置
+    -- 设备型号直接显示完整型号（K8801_232_RTP_7_1024x600_1），产线一眼看出实装配置
     M.name = M.model
     M.screen_desc = string.format("%s %s", panel,
         SCREEN_LABEL[M.panel_type] or TOUCH_LABEL[touch] or touch)

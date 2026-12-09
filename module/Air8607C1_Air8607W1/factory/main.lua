@@ -53,7 +53,7 @@ VERSION：项目版本号，ascii string类型
 ]]
 -- main.lua - 程序入口文件
 PROJECT = "Air8607C1_Air8607W1_10inch_1024x600"  -- 项目名（Air8607C1_Air8607W1 版本，platform_loader 映射到 air8607c1_config）
-VERSION = "001.999.008"                               -- 固件版本号，用于 FOTA 升级比对
+VERSION = "001.999.009"                               -- 固件版本号，用于 FOTA 升级比对
 --[[
 PROJECT_KEY：项目密钥，FOTA 云端鉴权。
 Air8603 出厂固件共 10 个型号（W1~W5 为 WiFi 版，M1~M5 为 4G 版），

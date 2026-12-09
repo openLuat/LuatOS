@@ -97,9 +97,12 @@ return {
                 int_type = tp and tp.FALLING, i2c_speed = i2c and i2c.SLOW},
         },
         -- W3/W4 为内置 DAC + PA；W1/W2 是蜂鸣器，C1 功能测试仍按底板型号自行处理。
+        -- GPIO73 在 W1 上是无源蜂鸣器 BUZ1（经 Q202 驱动），只有 W3/W4 才把它当 HT6873 的
+        -- PA_EN。这里不写 pa_ctrl，避免 W1 被拉成直流顶住膜片；W3/W4 的功放由厂测
+        -- dac_test 通过 w1.dac.pa 直接控制。
         audio = {
             model = "dac",
-            pa_ctrl = 73,
+            --pa_ctrl = 73,
             pa_on_level = 1,
             dac_delay = 6,
             pa_delay = 10,

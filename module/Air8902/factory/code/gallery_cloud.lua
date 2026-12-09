@@ -2,7 +2,7 @@ local M = {}
 local TAG = "gallery.cloud"
 local CLOUD_EVENT = "AIR8902_AIRCLOUD_BATTERY"
 local AUTH_TIMEOUT_MS = 12000
-local TX_DRAIN_TIMEOUT_MS = 5000
+local TX_GRACE_MS = 1000
 local excloud
 
 local function send_battery()
@@ -31,7 +31,6 @@ local function send_battery()
     if not ok then return nil, err end
 
     local authenticated, failure
-    local sending_battery, tx_complete
     excloud.on(function(event, data)
         if event == "auth_result" then
             authenticated = data.success
@@ -40,8 +39,6 @@ local function send_battery()
             failure = "AirCloud disconnected"
         elseif event == "connect_result" and not data.success then
             failure = data.error or "AirCloud connection failed"
-        elseif event == "tx_complete" and sending_battery then
-            tx_complete = true
         else
             return
         end
@@ -50,12 +47,12 @@ local function send_battery()
 
     local function wait_for(condition, timeout)
         local started = mcu.ticks()
-        while not condition() and not failure do
+        while (not condition or not condition()) and not failure do
             local elapsed = ((mcu.ticks() - started) & 0xFFFFFFFF) * 1000 // mcu.hz()
             if elapsed >= timeout then break end
             sys.waitUntil(CLOUD_EVENT, math.min(500, timeout - elapsed))
         end
-        return condition()
+        return condition and condition()
     end
 
     ok, err = excloud.open()
@@ -65,15 +62,14 @@ local function send_battery()
     end
     if failure then return nil, failure end
 
-    sending_battery = true
     ok, err = excloud.send({{
         field_meaning = excloud.FIELD_MEANINGS.BATTERY_LEVEL,
         data_type = excloud.DATA_TYPES.INTEGER,
         value = millivolts,
     }}, false)
     if not ok then return nil, err end
-    -- 等待 TCP 发送队列排空再关连接；上报结果按发送接口的返回值记录。
-    wait_for(function() return tx_complete end, TX_DRAIN_TIMEOUT_MS)
+    -- 官方发送接口返回后，为异步 TCP 发送留出短暂时间再关闭连接。
+    wait_for(nil, TX_GRACE_MS)
     return millivolts
 end
 

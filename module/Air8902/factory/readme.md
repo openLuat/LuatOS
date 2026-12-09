@@ -34,11 +34,7 @@ code/
 ├── gallery_fota.lua     # OTA 查询、下载及重启协调
 ├── gallery_cloud.lua    # 电池电压采集与 AirCloud 上报
 ├── libs/
-│   ├── libfota3.lua     # 合宙 OTA 扩展库
-│   ├── excloud.lua      # AirCloud 扩展库
-│   ├── exepd_ist7601.lua # Fast 双相刷新驱动
-│   ├── exmtn.lua        # excloud 依赖
-│   └── httpplus.lua     # excloud 依赖
+│   └── exepd_ist7601.lua # Fast 双相刷新驱动
 └── res/
     └── default_badge.bin # 内置六色工牌图
 ~~~
@@ -53,7 +49,7 @@ code/
 | 默认图 | 正常开机时，若暂无刷屏记录，则从 `/luadb/default_badge.bin` 读取内置图。平台没有当前图或本次下载失败时，已有画面会保留。 |
 | 低功耗 | USB 拔出后，设备空闲时进入 PSM+。短按侧键唤醒并恢复 4G 取图。插入 USB 可唤醒设备，USB 接入期间保持常规模式。 |
 | 定时维护 | 正常开机时喂狗一次，之后每 24 小时维护一次，PSM+ 期间由 2 号深度休眠定时器唤醒。每轮通过 GPIO24 喂狗、用 `libfota3` 检查 OTA，并通过 `excloud` 上报电池电压，单位为 mV。 |
-| 按键电量上报 | 释放侧键后安排一次电量上报，短按触发的刷屏在上报前执行。电量数据提交后等待 TCP 发送队列排空，再关闭连接。 |
+| 按键电量上报 | 释放侧键后安排一次电量上报，短按触发的刷屏在上报前执行。电量数据提交后留 1 秒发送窗口，再关闭连接。 |
 
 ## 四、演示软件环境
 
@@ -68,7 +64,7 @@ code/
 ## 五、烧录步骤
 
 1. 在 Luatools 中选择 Air780EHM V2058 114 底包，使用 `module/Air8902/factory/code` 作为脚本源目录，入口为 `main.lua`。
-2. 将 `code/` 下的 Lua 脚本和 `code/libs/` 下的配套扩展库一并加入项目。把 `code/res/default_badge.bin` 加入资源，设备端读取路径为 `/luadb/default_badge.bin`。
+2. 将 `code/` 下的 Lua 脚本和项目刷屏驱动加入项目。官方依赖 `libfota3.lua`、`excloud.lua`、`exmtn.lua` 和 `httpplus.lua` 从 LuatOS 云端对应 Git 提交的 `script/libs/` 原样加入。CLI 打包时，可将这四个文件放入临时依赖目录，与工程目录一起构建。把 `code/res/default_badge.bin` 加入资源，设备端读取路径为 `/luadb/default_badge.bin`。
 3. 通过 USB 烧录。上电后查看日志，确认出现「进入工牌业务模式」，再按第二节步骤验证平台换图。
 
 ## 六、故障排除

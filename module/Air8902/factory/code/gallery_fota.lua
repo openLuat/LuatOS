@@ -23,13 +23,15 @@ function M.check_once(before_reboot)
     if not libfota3 then libfota3 = require("libfota3") end
 
     if pending_report then
-        -- 官方库加载时处理上次升级记录，清理记录前可能在等待网络。
+        -- 等官方库接管上次升级记录，再发起新的检查。
         for _ = 1, 65 do
             if not io.exists(STATE_FILE) then break end
             sys.waitUntil(STATUS_EVENT, 1000)
         end
-        -- 上报在库内异步执行，没有完成回调。给两次 HTTP 请求及重试间隔留时间。
-        if socket.adapter(adapter) then sys.waitUntil(STATUS_EVENT, 63000) end
+        if io.exists(STATE_FILE) then
+            log.warn(TAG, "previous OTA result still pending")
+            return "timeout"
+        end
     end
     local last_status
     libfota3.config({

@@ -56,6 +56,9 @@ require "mobile_test"
 -- 加载 sim_switch_test 功能模块（双卡切换功能）
 -- require "sim_switch_test"
 
+-- 使用开启 SIM APDU 的固件时，可改为运行此示例。上面的两个模块需要同时注释。
+-- require "mobile_apdu"
+
 -- 用户代码已结束---------------------------------------------
 -- 结尾总是这一句
 sys.run()

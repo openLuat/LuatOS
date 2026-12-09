@@ -154,6 +154,35 @@ uint8_t luat_mobile_get_sim_ready(int id);
  */
 void luat_mobile_set_sim_detect_sim0_first(void);
 
+#ifdef LUAT_USE_MOBILE_APDU
+#define LUAT_MOBILE_APDU_MAX_HEX_LEN 520
+#define LUAT_MOBILE_APDU_MAX_AID_HEX_LEN 32
+#define LUAT_MOBILE_APDU_RSP_BUF_SIZE 4097
+
+#define LUAT_MOBILE_APDU_ERR_INVALID (-2)
+#define LUAT_MOBILE_APDU_ERR_BUSY (-3)
+#define LUAT_MOBILE_APDU_ERR_LUA_STATE (-1000)
+#define LUAT_MOBILE_APDU_ERR_WORKER (-1001)
+#define LUAT_MOBILE_APDU_ERR_RESPONSE (-1002)
+#define LUAT_MOBILE_APDU_ERR_NO_MEM (-13)
+#define LUAT_MOBILE_APDU_ERR_SIM_CONFIG (-1004)
+
+/* Synchronous platform hooks. APDUs and AIDs are NUL-terminated HEX.
+ * The caller supplies an LUAT_MOBILE_APDU_RSP_BUF_SIZE byte response buffer.
+ * On success response_len counts the HEX characters, excluding any NUL. */
+int luat_mobile_apdu_csim(const char *apdu, uint16_t apdu_len, char *response, uint16_t *response_len);
+int luat_mobile_apdu_ccho(const char *aid, uint8_t *session_id);
+int luat_mobile_apdu_cgla(uint8_t session_id, const char *apdu, uint16_t apdu_len,
+                         char *response, uint16_t *response_len);
+int luat_mobile_apdu_cchc(uint8_t session_id);
+
+int luat_mobile_apdu_lua_csim(lua_State *L);
+int luat_mobile_apdu_lua_ccho(lua_State *L);
+int luat_mobile_apdu_lua_cgla(lua_State *L);
+int luat_mobile_apdu_lua_cchc(lua_State *L);
+#endif
+
+
 /**
  * @brief 设置默认PDN激活时是否要IPV6网络，现在默认情况下不开
  * @param onoff 1开 0关

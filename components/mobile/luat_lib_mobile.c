@@ -1557,6 +1557,19 @@ static int l_mobile_print_apn_table(lua_State* L) {
 
 #include "rotable2.h"
 static const rotable_Reg_t reg_mobile[] = {
+#ifdef LUAT_USE_MOBILE_APDU
+    {"csim", ROREG_FUNC(luat_mobile_apdu_lua_csim)},
+    {"ccho", ROREG_FUNC(luat_mobile_apdu_lua_ccho)},
+    {"cgla", ROREG_FUNC(luat_mobile_apdu_lua_cgla)},
+    {"cchc", ROREG_FUNC(luat_mobile_apdu_lua_cchc)},
+    {"APDU_ERR_INVALID", ROREG_INT(LUAT_MOBILE_APDU_ERR_INVALID)},
+    {"APDU_ERR_BUSY", ROREG_INT(LUAT_MOBILE_APDU_ERR_BUSY)},
+    {"APDU_ERR_LUA_STATE", ROREG_INT(LUAT_MOBILE_APDU_ERR_LUA_STATE)},
+    {"APDU_ERR_WORKER", ROREG_INT(LUAT_MOBILE_APDU_ERR_WORKER)},
+    {"APDU_ERR_RESPONSE", ROREG_INT(LUAT_MOBILE_APDU_ERR_RESPONSE)},
+    {"APDU_ERR_NO_MEM", ROREG_INT(LUAT_MOBILE_APDU_ERR_NO_MEM)},
+    {"APDU_ERR_SIM_CONFIG", ROREG_INT(LUAT_MOBILE_APDU_ERR_SIM_CONFIG)},
+#endif
     {"status",          ROREG_FUNC(l_mobile_status)},
     {"imei",            ROREG_FUNC(l_mobile_imei)},
     {"imsi",            ROREG_FUNC(l_mobile_imsi)},

@@ -167,6 +167,24 @@ void luat_mobile_set_sim_detect_sim0_first(void);
 #define LUAT_MOBILE_APDU_ERR_NO_MEM (-13)
 #define LUAT_MOBILE_APDU_ERR_SIM_CONFIG (-1004)
 
+typedef enum {
+    LUAT_MOBILE_APDU_CSIM,
+    LUAT_MOBILE_APDU_CCHO,
+    LUAT_MOBILE_APDU_CGLA,
+    LUAT_MOBILE_APDU_CCHC
+} luat_mobile_apdu_op_t;
+
+#ifdef LUAT_USE_MOBILE_APDU_ASYNC
+/* On acceptance, input and response remain valid until done is called once
+ * on the Lua thread. A nonzero return means no callback will be delivered.
+ * APDU data is HEX, and lengths exclude any NUL terminator. */
+typedef void (*luat_mobile_apdu_done_t)(lua_State *L, void *context, int status,
+                                      uint8_t channel, uint16_t response_len);
+int luat_mobile_apdu_submit(luat_mobile_apdu_op_t op, uint8_t channel,
+                            const char *input, uint16_t input_len,
+                            char *response, uint16_t response_capacity,
+                            luat_mobile_apdu_done_t done, void *context);
+#else
 /* Synchronous platform hooks. APDUs and AIDs are NUL-terminated HEX.
  * The caller supplies an LUAT_MOBILE_APDU_RSP_BUF_SIZE byte response buffer.
  * On success response_len counts the HEX characters, excluding any NUL. */
@@ -175,6 +193,7 @@ int luat_mobile_apdu_ccho(const char *aid, uint8_t *session_id);
 int luat_mobile_apdu_cgla(uint8_t session_id, const char *apdu, uint16_t apdu_len,
                          char *response, uint16_t *response_len);
 int luat_mobile_apdu_cchc(uint8_t session_id);
+#endif
 
 int luat_mobile_apdu_lua_csim(lua_State *L);
 int luat_mobile_apdu_lua_ccho(lua_State *L);

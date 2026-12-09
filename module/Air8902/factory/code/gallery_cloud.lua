@@ -2,7 +2,7 @@ local M = {}
 local TAG = "gallery.cloud"
 local CLOUD_EVENT = "AIR8902_AIRCLOUD_BATTERY"
 local AUTH_TIMEOUT_MS = 12000
-local ACK_TIMEOUT_MS = 5000
+local TX_DRAIN_TIMEOUT_MS = 5000
 local excloud
 
 local function send_battery()
@@ -30,7 +30,8 @@ local function send_battery()
     })
     if not ok then return nil, err end
 
-    local authenticated, acknowledged, report_sequence, failure
+    local authenticated, failure
+    local sending_battery, tx_complete
     excloud.on(function(event, data)
         if event == "auth_result" then
             authenticated = data.success
@@ -39,13 +40,8 @@ local function send_battery()
             failure = "AirCloud disconnected"
         elseif event == "connect_result" and not data.success then
             failure = data.error or "AirCloud connection failed"
-        elseif event == "message" and report_sequence and data.header.sequence_num == report_sequence then
-            for _, field in ipairs(data.tlvs) do
-                if field.field == excloud.FIELD_MEANINGS.REPORT_RESPONSE then
-                    acknowledged = true
-                    break
-                end
-            end
+        elseif event == "tx_complete" and sending_battery then
+            tx_complete = true
         else
             return
         end
@@ -69,17 +65,15 @@ local function send_battery()
     end
     if failure then return nil, failure end
 
-    -- send 成功只表示提交给传输层，等同流水号的 18 号上报回执再记录成功。
+    sending_battery = true
     ok, err = excloud.send({{
         field_meaning = excloud.FIELD_MEANINGS.BATTERY_LEVEL,
         data_type = excloud.DATA_TYPES.INTEGER,
         value = millivolts,
-    }}, true)
+    }}, false)
     if not ok then return nil, err end
-    report_sequence = excloud.status().sequence_num
-    if not wait_for(function() return acknowledged end, ACK_TIMEOUT_MS) then
-        return nil, failure or "AirCloud battery acknowledgment timeout"
-    end
+    -- 等待 TCP 发送队列排空再关连接；上报结果按发送接口的返回值记录。
+    wait_for(function() return tx_complete end, TX_DRAIN_TIMEOUT_MS)
     return millivolts
 end
 
@@ -92,7 +86,7 @@ function M.report_battery()
     if not ok then
         log.warn(TAG, "battery report failed", voltage)
     elseif voltage then
-        log.info(TAG, "battery reported", voltage, "mV")
+        log.info(TAG, "battery report submitted", voltage, "mV")
     elseif err then
         log.warn(TAG, "battery report failed", err)
     end

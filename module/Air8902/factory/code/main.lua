@@ -1,5 +1,5 @@
 PROJECT = "Air8902"
-VERSION = "001.999.000"
+VERSION = "001.999.002"
 
 sys = require("sys")
 

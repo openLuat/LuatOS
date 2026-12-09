@@ -44,6 +44,7 @@ require ("pc_default")            -- PC 模拟器回退
 require ("air8607c1_config")      -- C1 项目配置（hw.lcd/hw.tp/power_on/peripherals）
 require ("air8607c1_board")       -- C1 板级 PWM/背光/上电（功能测试页使用）
 require ("air8607c1_baseboard")   -- C1 底板装配检测（W/S 型号）
+require ("prodmeta")              -- OTP 校准区产品元数据（设备型号 PROD=，settings_about_app 使用）
 
 -- Engine 引擎主机系列
 -- require ("eng_8603w1_10i_v0")      -- Air8603W1 10寸 1024×600 + Airlink UART WiFi(6205) + 隔离RS485(UART1) + UVC(UART2控制串口) + Air1103语音(UART6) + 喇叭(HT6873) + SD（WiFi）

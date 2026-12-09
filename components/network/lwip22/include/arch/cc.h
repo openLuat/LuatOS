@@ -44,7 +44,8 @@
 
 #ifdef _MSC_VER
 #define LWIP_SOCKET_EXTERNAL_HEADERS 1
-#define LWIP_SOCKET_EXTERNAL_HEADER_INET_H "inaddr.h"
+/* inaddr.h 需要 winapifamily.h 先行包含, 详见 arch/ext_inet.h */
+#define LWIP_SOCKET_EXTERNAL_HEADER_INET_H "arch/ext_inet.h"
 #pragma warning (disable: 4127) /* conditional expression is constant */
 #pragma warning (disable: 4996) /* 'strncpy' was declared deprecated */
 #pragma warning (disable: 4103) /* structure packing changed by including file */

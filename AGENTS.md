@@ -338,3 +338,9 @@ Before reporting task completion, verify:
 - Do not copy runtime-managed async handles by `memcpy`; keep handle ownership clear
 - Async close operations require the handle to remain valid until close callback fires
 - Heap-allocate handles that need to outlive their creating scope
+
+### Lua VM (LuatOS 裁剪版) 与标准 5.3 的差异
+- `string.match` 的模式引擎**不支持捕获组重复**：`("0102030405"):match("^(%x%x)*$")` 返回 `nil`（标准 Lua 5.3 应匹配成功）。改用字符类重复 + 长度判断：`s:match("^%x*$") and #s % 2 == 0`。
+
+### PC/MSVC 与 Windows SDK 头共存
+- `components/common/c_common.h` 在 `#ifndef HANDLE` 下把 `HANDLE`/`INVALID_HANDLE_VALUE` 定义成**宏**（该守卫恒真：winnt.h 里 HANDLE 是 typedef 不是宏）。某 TU 若先包含 c_common.h 再包含 windows.h 系列头，winnt.h 的 HANDLE typedef 会被宏展开成非法声明（C2059）；包含整个 Windows.h 还会经 rpcndr.h 把 `boolean/byte/small` typedef 进全局命名空间，撞组件里的同名标识符（C2365）。需要在同一 TU 引入 SDK 头时参考 `components/network/lwip22/include/arch/ext_inet.h`：先 `#undef` 这两个宏、只包含 `minwindef.h` 而非整个 windows.h，并自行做 `_M_IX86`→`_X86_` 的目标架构宏映射。

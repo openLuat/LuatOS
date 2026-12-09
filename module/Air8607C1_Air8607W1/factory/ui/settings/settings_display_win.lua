@@ -20,8 +20,22 @@ v2.2：并入媒体音量调节（hw.audio 存在时默认启用，无需配置�
 local theme = require "ui_theme"
 local titlebar = require "settings_titlebar"
 
--- 支持 audio 功能（hw.audio 已配置）即默认开启音量调节
-local has_audio = (_G.project_config and _G.project_config.hw and _G.project_config.hw.audio) ~= nil
+--[[媒体音量只对「有喇叭」的底板开放：hw.audio 存在 且 当前底板支持 DAC 喇叭。
+W1/W2/S1/S2 只有无源蜂鸣器，没有喇叭，这一页只显示亮度卡。
+底板能力读不到时（PC / 配置异常）退回「只看 hw.audio」的老口径。]]
+local has_audio = false
+do
+    local cfg = _G.project_config
+    if cfg and cfg.hw and cfg.hw.audio then
+        local ok, baseboard = pcall(require, "air8607c1_baseboard")
+        if ok and baseboard and baseboard.has_speaker then
+            local ok2, spk = pcall(baseboard.has_speaker)
+            has_audio = ok2 and spk == true
+        else
+            has_audio = true
+        end
+    end
+end
 
 local window_id = nil
 local main_container = nil
@@ -103,8 +117,11 @@ end
 local function build_ui()
     update_screen_size()
     main_container = theme.page_bg(airui.screen, sw, sh)
-    local _, th = titlebar.create(main_container, "亮度和声音", sw,
-        function() exwin.close(window_id) end, "屏幕背光与媒体音量调节")
+    -- 无喇叭底板（W1/W2/S1/S2）只剩亮度，标题与副标题同步收敛
+    local page_title = has_audio and "亮度和声音" or "显示亮度"
+    local page_sub   = has_audio and "屏幕背光与媒体音量调节" or "屏幕背光亮度调节"
+    local _, th = titlebar.create(main_container, page_title, sw,
+        function() exwin.close(window_id) end, page_sub)
 
     local y = pad + th + pad
     local card_w = sw - 2 * pad

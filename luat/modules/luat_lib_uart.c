@@ -45,13 +45,24 @@ extern void luat_uart_soft_debug_mark_tx(int hwtimer_id);
 
 #define MAX_USB_DEVICE_COUNT 3
 
+// PC 模拟器(Windows/Linux/macOS 宿主机)上, 串口 id 直接使用宿主机端口号(如 COM36 即 id 36),
+// 与 l_uart_handler 中既有的 PC 端豁免逻辑(不重映射 VUART id)保持一致;
+// PC 框架层(luat_uart_pc.c 的 uart_drvs)支持 0~127, Lua 层回调数组按 128 对齐,
+// 否则 id >= 12/22 时 uart_cbs 等数组越界读写
+#if defined(LUAT_USE_WINDOWS) || defined(LUAT_USE_LINUX) || defined(LUAT_USE_MACOS)
+#define LUAT_UART_HOST_PC 1
+#define LUAT_UART_LUA_CBS_CNT 128
+#else
+#define LUAT_UART_LUA_CBS_CNT (MAX_DEVICE_COUNT + MAX_USB_DEVICE_COUNT)
+#endif
+
 typedef struct luat_uart_cb {
     int received;//回调函数
     int sent;//回调函数
 } luat_uart_cb_t;
-static luat_uart_cb_t uart_cbs[MAX_DEVICE_COUNT + MAX_USB_DEVICE_COUNT];
-static luat_uart_recv_callback_t uart_app_recvs[MAX_DEVICE_COUNT + MAX_USB_DEVICE_COUNT];
-static luat_uart_sent_callback_t uart_app_sents[MAX_DEVICE_COUNT + MAX_USB_DEVICE_COUNT];
+static luat_uart_cb_t uart_cbs[LUAT_UART_LUA_CBS_CNT];
+static luat_uart_recv_callback_t uart_app_recvs[LUAT_UART_LUA_CBS_CNT];
+static luat_uart_sent_callback_t uart_app_sents[LUAT_UART_LUA_CBS_CNT];
 #ifdef LUAT_USE_SOFT_UART
 #ifndef __LUAT_C_CODE_IN_RAM__
 #define __LUAT_C_CODE_IN_RAM__
@@ -821,6 +832,8 @@ static int l_uart_on(lua_State *L) {
 		lua_pushliteral(L, "no such uart id");
 		return 1;
 	}
+#ifndef LUAT_UART_HOST_PC
+	// PC 宿主机上串口 id 即端口号, 不做 VUART 重映射(与 l_uart_handler 的 PC 豁免一致)
     if (uart_id >= LUAT_VUART_ID_0)
     {
     	uart_id = MAX_DEVICE_COUNT + uart_id - LUAT_VUART_ID_0;
@@ -829,6 +842,7 @@ static int l_uart_on(lua_State *L) {
     		return 1;
     	}
     }
+#endif
 
     const char* event = luaL_checkstring(L, 2);
     if (!strcmp("receive", event) || !strcmp("recv", event)) {

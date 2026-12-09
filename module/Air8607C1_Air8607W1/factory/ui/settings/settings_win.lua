@@ -91,7 +91,20 @@ local function collect_entries()
         or (has_eth and ui.show_ethernet_settings) then
         add("网络设置", "OPEN_NET_WIN", "网络开关、连接状态与 WiFi 管理")
     end
-    add("亮度和声音", "OPEN_DISPLAY_WIN", "屏幕背光与媒体音量调节")
+    -- 有喇叭的底板（W3/W4）才有媒体音量；蜂鸣器底板（W1/W2/S1/S2）只剩亮度
+    local has_speaker = false
+    do
+        local ok, baseboard = pcall(require, "air8607c1_baseboard")
+        if ok and baseboard and baseboard.has_speaker then
+            local ok2, spk = pcall(baseboard.has_speaker)
+            has_speaker = ok2 and spk == true
+        end
+    end
+    if has_speaker then
+        add("亮度和声音", "OPEN_DISPLAY_WIN", "屏幕背光与媒体音量调节")
+    else
+        add("显示亮度", "OPEN_DISPLAY_WIN", "屏幕背光亮度调节")
+    end
     add("设置当前时间", "OPEN_TIME_WIN", "手动校准系统时钟")
     add("主题风格", "OPEN_THEME_WIN", "外观配色与强调色")
     if ui.show_storage_settings then add("存储和内存", "OPEN_STORAGE_WIN", "文件系统容量与内存占用") end
@@ -109,41 +122,35 @@ local function collect_entries()
     return entries
 end
 
---[[设备信息卡的字段，与固件「关于」页保持同一套、同一顺序]]
+--[[设备信息卡的字段，与固件「关于」页保持同一套、同一顺序
+设备名称按需求移除；内核版本并入「固件版本」，一行展示：内核:xxx 脚本:xxx]]
 local INFO_ROWS = {
-    { key = "设备名称",   field = "device_name" },
     { key = "设备型号",   field = "model" },
     { key = "设备ID",     field = "unique_id" },
-    { key = "固件版本",   field = "version" },
-    { key = "内核版本",   field = "kernel" },
     { key = "主控芯片",   field = "chip" },
+    { key = "固件版本",   field = "firmware", shrink = true },
     { key = "屏幕分辨率", field = "screen" },
 }
+
+-- 字号下限（与 theme.FONT_MIN 一致）：固件版本一行放不下时缩到这里为止
+local FW_MIN_FS = theme.FONT_MIN or 12
 
 -- 字段 -> 值标签的更新函数（卡片每次重建都会重新登记）
 local info_setters = {}
 
---[[设备信息回填：值由 settings_about_app 上报（型号 / ID / 版本 / 内核 / 芯片 / 分辨率），
-设备名称另走 config 的持久化读取。]]
+--[[设备信息回填：值由 settings_about_app 上报（型号 / ID / 固件版本 / 芯片 / 分辨率）]]
 local function apply_info(info)
     if type(info) ~= "table" then return end
     for _, it in ipairs(INFO_ROWS) do
         local v = info[it.field]
+        -- 固件版本：老字段缺失 firmware 时现场拼一行（内核 + 脚本）
+        if it.field == "firmware" and (v == nil or v == "") then
+            v = string.format("内核:%s 脚本:%s",
+                tostring(info.kernel or "--"), tostring(info.version or "--"))
+        end
         local set = info_setters[it.field]
         if set and v ~= nil and v ~= "" then set(tostring(v)) end
     end
-end
-
-local function apply_device_name(name)
-    local set = info_setters.device_name
-    if not set then return end
-    if name == nil or name == "" then
-        -- 未保存过名称时按芯片型号兜底，与固件默认名一致
-        local suffix = tostring((_G.project_config and _G.project_config.chip) or ""):gsub("^Air", "")
-        if suffix == "PC" then suffix = "" end   -- 模拟器不拼芯片名
-        name = "合宙引擎主机" .. suffix
-    end
-    set(tostring(name))
 end
 
 --[[右侧设备信息卡]]
@@ -155,15 +162,16 @@ local function build_info_card(parent, x, y, w, h)
 
     local cfg = _G.project_config or {}
     -- 本地就能确定的先填上，其余等业务层上报（避免先闪一行 "--"）
+    -- 固件版本先放脚本版本占位，内核全称等业务层上报后补进同一行
     local seed = {
-        model   = cfg.name or "--",
-        version = VERSION or "--",
-        chip    = cfg.chip or "--",
-        screen  = string.format("%d × %d", scr_w, scr_h),
+        model    = cfg.name or "--",
+        firmware = "内核:-- 脚本:" .. tostring(VERSION or "--"),
+        chip     = cfg.chip or "--",
+        screen   = string.format("%d × %d", scr_w, scr_h),
     }
     local rows = {}
     for _, it in ipairs(INFO_ROWS) do
-        rows[#rows + 1] = { it.key, it.field, seed[it.field] or "--" }
+        rows[#rows + 1] = { it.key, it.field, seed[it.field] or "--", it.shrink }
     end
     info_setters = {}
 
@@ -182,24 +190,34 @@ local function build_info_card(parent, x, y, w, h)
     local val_w = inner - inset * 2 - key_w
     for i, r in ipairs(rows) do
         local y0 = pad + theme.dp(24) + (i - 1) * row_h
-        -- 一行放不下就折行，折到行高装得下为止
-        local lines = math.max(1, math.ceil(theme.text_width(r[3], fs) / math.max(1, val_w)))
-        if lh * lines > row_h then lines = math.max(1, math.floor(row_h / lh)) end
+        -- 值一律单行：放不下就缩字号（固件版本那串最长），不折行、不截断
+        local lines = 1
         theme.label(card, {
             x = pad + inset, y = y0 + math.floor((row_h - lh) / 2), w = key_w, h = lh,
             text = r[1], px_size = fs, color = theme.C.t1,
         })
+        local field, vw, shrink = r[2], val_w, r[4]
+        local function size_for(text, base)
+            local size = base
+            if not shrink then return size end
+            while size > FW_MIN_FS and theme.text_width(text, size) > vw do
+                size = size - 1
+            end
+            return size
+        end
+        local seed_text = tostring(r[3] or "")
         local val = theme.label(card, {
-            x = pad + inset + key_w, y = y0 + math.floor((row_h - lh * lines) / 2),
-            w = val_w, h = lh * lines,
-            text = theme.fit_text(r[3], val_w, fs, lines), px_size = fs,
+            x = pad + inset + key_w, y = y0 + math.floor((row_h - lh) / 2),
+            w = vw, h = lh,
+            text = seed_text, px_size = size_for(seed_text, fs),
             color = theme.C.t1,
         })
-        local field, vw = r[2], val_w
         info_setters[field] = function(text)
-            if val and not val:is_destroyed() then
-                val:set_text(theme.fit_text(text, vw, fs, lines))
-            end
+            if not val or val:is_destroyed() then return end
+            text = tostring(text or "")
+            -- 字号按实际文本回算：能放下就还原成基准字号，放不下才缩
+            pcall(function() val:set_font_size(size_for(text, fs)) end)
+            val:set_text(text)
         end
         if i < #rows then
             theme.divider(card, { x = pad + inset, y = y0 + row_h, w = inner - inset * 2 })
@@ -272,14 +290,11 @@ local function on_create()
     build_ui()
     -- 设备信息卡的值由业务层上报（与「关于设备」页同一条消息链路）
     sys.subscribe("ABOUT_DEVICE_INFO", apply_info)
-    sys.subscribe("CONFIG_DEVICE_NAME_VALUE", apply_device_name)
     sys.publish("ABOUT_DEVICE_GET_INFO")
-    sys.publish("CONFIG_GET_DEVICE_NAME")
 end
 
 local function on_destroy()
     sys.unsubscribe("ABOUT_DEVICE_INFO", apply_info)
-    sys.unsubscribe("CONFIG_DEVICE_NAME_VALUE", apply_device_name)
     info_setters = {}
     if main_container then main_container:destroy(); main_container = nil end
 end

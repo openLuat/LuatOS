@@ -4,7 +4,7 @@
 > 初始化方式参考桌面版 factory：**RGB 屏走 `display` 库初始化 + 全局 `lcd` 代理**。
 >
 > - 当前 `PROJECT = "Air8607C1_Air8607W1_10inch_1024x600"`
-> - 当前 `VERSION = "001.999.007"`
+> - 当前 `VERSION = "001.999.009"`
 > - 主配置：`config/air8607c1_config.lua`
 > - 厂测状态机：`app/air8607c1_factory.lua`
 > - 厂测页面：`ui/air8607c1_test_win.lua`、`ui/air8607w1_test_win.lua`
@@ -37,18 +37,19 @@
 
 | 序号 | 主控 | 类型 | 硬件 | 支持功能 | 命名 | 正面视图 | 背面视图 |
 |------|------|------|------|---------|------|---------|---------|
-| 1 | Air1101 | 引擎主机 | 合宙引擎 Air8607C1 V0 + Air8607W1 扩展底板 10 寸 | 1024*600 10寸RGB触摸屏；WiFi(Airlink 6205, SPI5)；PWM3背光调节；本机蜂鸣器；J102 DAC喇叭；隔离RS485(UART1)；TTL串口(UART2)；UVC摄像头(AirCAMERA_1034)；SD/TF卡；CR2032 VRTC | Air8607C1_Air8607W1_10inch_1024x600 | | |
+| 1 | Air1101 | 引擎主机 | 合宙引擎 Air8607C1 V0 + Air8607W1 扩展底板 10 寸 | 1024*600 10寸RGB触摸屏；WiFi(Airlink 6205, SPI5)；PWM3背光调节；本机蜂鸣器（无喇叭）；隔离RS485(UART1)；TTL串口(UART2)；UVC摄像头(AirCAMERA_1034)；SD/TF卡；CR2032 VRTC | Air8607C1_Air8607W1_10inch_1024x600 | | |
 
-本工程只维护 Air8607C1 V0 + Air8607W1 扩展底板 + 10 寸 1024×600 这一套硬件，底板固定为 Air8607W1。
+本工程只维护 Air8607C1 V0 + Air8607W1 扩展底板 + 10 寸 1024×600 这一套硬件，默认底板为 Air8607W1。
+Air8607W1 只有无源蜂鸣器、没有喇叭，因此不提供 DAC 喇叭测试与媒体音量；W3/W4 底板（内置 DAC + PA）才保留这两项功能。
 
-Air8607W1 的扩展测试项：Wi-Fi、SD/TF、TTL、隔离 RS485、UVC、DAC、CR2032 VRTC。J3-1 为 VIN_24V，正常测试时留空。
+Air8607W1 的扩展测试项：Wi-Fi、SD/TF、TTL、隔离 RS485、UVC、CR2032 VRTC（W1 没有喇叭，不含 DAC 测试）。J3-1 为 VIN_24V，正常测试时留空。
 
 「功能测试」页只有「C1 本机」和「扩展底板」两个页签，分别覆盖：
 
 | 页签 | 测试项 |
 |------|--------|
 | C1 本机 | 蜂鸣器、SPI Flash、屏幕、PWM、背光、触摸 |
-| 扩展底板 | Wi-Fi、SD/TF、TTL、隔离 RS485、UVC、DAC、CR2032 VRTC |
+| 扩展底板 | Wi-Fi、SD/TF、TTL、隔离 RS485、UVC、CR2032 VRTC（W3/W4 另含 DAC 喇叭） |
 
 ---
 
@@ -117,7 +118,7 @@ factory/
 ├── app/
 │   ├── app_main.lua               # 业务核心批与可选批
 │   ├── air8607c1_factory.lua      # C1 厂测状态机、蜂鸣器 / PWM / Flash 调度
-│   ├── air8607w1_factory.lua      # SD、DAC、串口、WiFi、UVC、RTC 测试实现
+│   ├── air8607w1_factory.lua      # SD、串口、WiFi、UVC、RTC 测试实现（DAC 仅 W3/W4）
 │   ├── common/                    # 状态栏、天气、音频、TTS、看门狗等
 │   ├── factory/                   # 应用工厂、录音、AI 助手
 │   ├── network/ wifi/ ntp/        # 网络与 WiFi
@@ -132,7 +133,7 @@ factory/
 │   ├── air8607w1_test_win.lua     # WiFi / 串口 / UVC / 下载口 / RTC 面板
 │   ├── settings/ wifi/ net/       # 设置、Wi-Fi、网络页面
 │   └── app_store_win / factory_win / llm_chat_win / cloud_disk_win / file_manager_win / file_transfer_win / video_win 等
-├── shared/                        # sys / exwin / exapp / exaudio / exnetif / hzadb / libfota3 等
+├── shared/                        # sys / exwin / exapp / exaudio / exnetif / hzadb / libfota3 / prodmeta 等
 ├── res/                           # logo.png、图标、fruit.hzv、public.pem
 └── readme.md
 ```
@@ -144,7 +145,7 @@ factory/
 ```lua
 return {
     name = "Air8607C1",
-    chip = "Air1603",
+    chip = "Air1101",
     baseboard = "Air8607C1",
     pins = {},
 
@@ -253,13 +254,13 @@ return {
 ```
 
 必填字段：
-- `name`、`chip`、`baseboard`：平台标识；`chip` 当前为 Air1603。
+- `name`、`chip`、`baseboard`：平台标识；`chip` 当前为 Air1101（Air160X 系列，日志里也可能显示 Air1601 / CCM4211，属同一颗 SoC 的不同叫法）。
 - `pins`：需要显式复用的 GPIO；C1 的 PWM3 背光与 I2C1 触摸无需复用，保持空表。
 - `power_on`：GPIO 上电时序；背光 PWM 由平台层先压灭，Logo 首帧后再点亮。
 - `hw.lcd` / `hw.tp`：RGB 屏和 GT911 参数，驱动按 `model` 动态 require。
 - `network`：Air6205 走 SPI5，`cs = 56`、`rdy = 12`。
 - `features` / `ui`：功能与 UI 入口双重门控，成对修改。
-- `w1`：Air8607W1 的 Wi-Fi、SD、串口、UVC、DAC、下载口和 VRTC 测试参数。
+- `w1`：Air8607W1 的 Wi-Fi、SD、串口、UVC、下载口和 VRTC 测试参数；`dac` 段仅 W3/W4 底板使用。
 
 ---
 
@@ -292,7 +293,7 @@ return {
 本工程实际值：Air8607C1_Air8607W1_10inch_1024x600
 ```
 
-`VERSION` 为 `001.999.007`。本工程只维护 Air8607C1 + Air8607W1 + 10 寸 1024×600 这一套硬件配置。
+`VERSION` 为 `001.999.009`（脚本项目版本，每次改动 +1）。本工程只维护 Air8607C1 + Air8607W1 + 10 寸 1024×600 这一套硬件配置。
 
 ---
 
@@ -382,7 +383,6 @@ return {
 | TTL 串口 | 使用 3.3 V USB–TTL。J3-2 为板端 TX、J3-3 为 RX、J3-4 为 GND，TX/RX 交叉连接；J3-1 VIN_24V 留空。9600、8N1，收发一致后点「通过」。 |
 | 隔离 RS485 | J1-6 接 A，J1-5 接 B，J1-4 接隔离侧参考地。UART1 由 GPIO74 自动控制方向，高发低收；GPIO23 给隔离 RS485 支路供 3.3 V。9600、8N1 收发一致后点「通过」。 |
 | UVC 摄像头 | AirCAMERA_1034 接 J8 USB。摄像头 UART 插头的 VBAT（4 脚）和 GND（1 脚）从 J8 同一组受控 5 V / GND 分接，UART 信号线可留空。点「开始预览」，看到实时 MJPEG 图像后点「通过」。优先 480×320。 |
-| DAC 音频播放 | 使用 J102（HT6873）喇叭通路。测试前断开 C1 的 BUZ1 / R422 支路，将喇叭接 J102-1 SPK+ 和 J102-2 SPK−，点「播放测试语音」，听到「音频播放测试」后点「通过」。 |
 | CR2032 VRTC | 装好 CR2032，点「开始计时」，断电 15 秒后恢复，RTC 时间保持则点「通过」。 |
 
 #### Air8607W1 接线速查
@@ -393,7 +393,7 @@ return {
 | J1 | 4=隔离侧参考地、5=B、6=A；UART1 为隔离 RS485，DE=GPIO74 |
 | J21 | 1=VBAT_5V、2=GND、3=W_DBG_RX、4=W_DBG_TX、5=WIFI_RESET；PIN1 是 5 V，不是 24 V |
 | J8 | USB UVC 摄像头；VBAT/GND 从同一组受控 5 V / GND 分接 |
-| J102 | 1=SPK+、2=SPK−；使用前断开 C1 的 BUZ1 / R422 支路 |
+| J102 | 仅 W3/W4 底板有喇叭：1=SPK+、2=SPK−；W1 无喇叭，J102 不用 |
 
 Wi-Fi 测试前确认 Air6205 已烧录普通 SPI Airlink 从机固件，J21 天线连接可靠；需要重新冷启动 Airlink 时重启设备。手动填写的密码只用于当次连接，工厂账号从随包烧录的 `wifi.local.json` 读取。
 
@@ -404,7 +404,7 @@ TTL 和隔离 RS485 均使用 SSCOM 的 **9600、8N1**。点「发送三条」�
 | 模块 | 说明 | 文件 |
 |------|------|------|
 | 本机蜂鸣器 | GPIO73 驱动 BUZ1，厂测页单独测试；`features.buzzer` 为 false，不显示蜂鸣器设置 | `drv/air8607c1_board.lua`、`app/air8607c1_factory.lua` |
-| DAC 喇叭 | J102 HT6873 通路，厂测页播放「音频播放测试」 | `app/air8607w1_factory.lua` |
+| DAC 喇叭 | 仅 W3/W4：J102 HT6873 通路，厂测页播放「音频播放测试」；W1 无喇叭，该项不显示 | `app/air8607w1_factory.lua` |
 | UVC 摄像头 | AirCAMERA_1034 接 J8，优先 480×320 MJPEG | `drv/periph/uvc*.lua`、`ui/air8607w1_test_win.lua` |
 | RS485 | UART1，GPIO74 方向控制，GPIO23 隔离侧供电 | `drv/periph/rs485.lua` |
 | TTL | UART2，J3 对外，9600、8N1 | `drv/periph/uart*.lua` |
@@ -420,13 +420,13 @@ TTL 和隔离 RS485 均使用 SSCOM 的 **9600、8N1**。点「发送三条」�
 - Type-C 数据线 x 1
 - USB–TTL、USB–RS485 工装各 1
 - AirCAMERA_1034 UVC 摄像头 x 1
-- J102 喇叭 x 1，CR2032 纽扣电池 x 1，FAT32 TF 卡 x 1
+- CR2032 纽扣电池 x 1，FAT32 TF 卡 x 1（J102 喇叭仅 W3/W4 底板需要）
 - 5 V / 24 V 电源与对应工装线束
 
 注意事项：
 - J3-1 为 VIN_24V，正常测试时留空，避免把 24 V 引入工装。
 - Air6205 使用普通 SPI Airlink 从机固件，不用 Wi-Fi 透传固件。
-- DAC 测试前必须断开 C1 的 BUZ1 / R422 支路，避免蜂鸣器和功放同时驱动。
+- DAC 测试（仅 W3/W4）前必须断开 C1 的 BUZ1 / R422 支路，避免蜂鸣器和功放同时驱动。
 - 插拔屏线、触摸排线、摄像头和 TF 卡前先断电。
 
 ---
@@ -442,7 +442,7 @@ TTL 和隔离 RS485 均使用 SSCOM 的 **9600、8N1**。点「发送三条」�
 
 ### 8.2 内核固件
 
-- Air1603 / CCM4211 对应 LuatOS 内核固件
+- Air1101 对应的 LuatOS 内核固件（日志里也可能显示 Air1601 / CCM4211，属同一颗 SoC）
 - 本工程只提供脚本与资源，不附带内核 SOC、PDF、验证记录
 - `wifi.local.json` 为随包烧录的工厂 Wi-Fi 配置，需单独维护
 - 下载脚本后确认内核版本与 `display`、`airui`、`exwin` 等库匹配
@@ -457,7 +457,7 @@ TTL 和隔离 RS485 均使用 SSCOM 的 **9600、8N1**。点「发送三条」�
 
 ### 9.2 烧录软件
 
-1. 用 Luatools 选择 Air1603 / CCM4211 对应内核固件。
+1. 用 Luatools 选择 Air1101 对应内核固件（日志里也可能显示 Air1601 / CCM4211）。
 2. 将 `factory` 目录作为脚本工程下载。
 3. 同时更新 `main.lua` 和 `core/platform_loader.lua`，避免 PROJECT 映射未命中回退 PC 配置。
 4. 首次启动确认日志出现 `platform_loader 配置加载成功: air8607c1_config`。
@@ -482,7 +482,7 @@ TTL 和隔离 RS485 均使用 SSCOM 的 **9600、8N1**。点「发送三条」�
 6. **Wi-Fi 连接失败**：核对 `wifi.local.json` 的 `ssid` / `password`；手动密码只对当次连接有效；必要时重启设备冷启动 Airlink。
 7. **SD/TF 挂载失败**：确认 FAT32、SPI1 的 CS 8 / CLK 9 / MISO 10 / MOSI 11、电源 GPIO22；查看挂载日志。
 8. **UVC 无图像**：确认 AirCAMERA_1034 接 J8、VBAT/GND 已分接、UART 信号线可留空；确认 USB 主机与 MJPEG 描述符；优先 480×320。
-9. **DAC 无声**：确认喇叭接 J102-1/2，GPIO73 功放使能，测试前断开 BUZ1 / R422；确认 `w1.dac.volume` 不为 0。
+9. **DAC 无声（仅 W3/W4）**：确认喇叭接 J102-1/2，GPIO73 功放使能，测试前断开 BUZ1 / R422；确认 `w1.dac.volume` 不为 0。
 10. **VRTC 不保持**：确认 CR2032 电压、电池座接触和 `w1.vrtc.off_seconds`；断电时间要覆盖设定值。
 11. **串口不通**：TTL / RS485 都是 9600、8N1。RS485 由 GPIO23 供电，DE 为 GPIO74；TTL 的 TX/RX 要交叉接。退出测试页会关串口和电源，重新进入需再点「发送三条」。
 12. **PWM 测试无输出**：确认 `pwm_test.channel = 1`、`pin = 65`、J100-25 接线；用示波器看 1 kHz、50% 方波。

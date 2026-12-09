@@ -72,8 +72,9 @@ local ITEMS = {
     { key = "设备名称", field = "device_name", lines = 1, placeholder = "--" },
     { key = "设备型号", field = "model",       lines = 1, placeholder = "--" },
     { key = "设备 ID",  field = "unique_id",   lines = 1, placeholder = "--" },
-    { key = "软件版本", field = "version",     lines = 1, placeholder = "--" },
-    { key = "内核版本", field = "kernel",      lines = 2, placeholder = "--" },
+    -- 「固件版本」拆成两部分：脚本项目版本（VERSION）+ 内核固件（整包 .soc 全称）
+    { key = "脚本项目版本", field = "version", lines = 1, placeholder = "--" },
+    { key = "内核固件", field = "kernel",      lines = 2, placeholder = "--" },
 }
 
 local function update_screen_size()

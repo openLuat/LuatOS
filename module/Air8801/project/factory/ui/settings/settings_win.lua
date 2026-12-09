@@ -60,6 +60,16 @@ local function collect_entries()
     return entries
 end
 
+--[[内核固件名：判定与回落逻辑统一在 config.kernel_firmware_name()，
+设置页与「关于设备」页显示同一个值，不各写一份。]]
+local function kernel_fw_name(cfg)
+    if type(cfg.kernel_firmware_name) == "function" then
+        local ok, name = pcall(cfg.kernel_firmware_name)
+        if ok and type(name) == "string" and name ~= "" then return name end
+    end
+    return cfg.kernel_fw or "--"
+end
+
 --[[右侧设备信息卡]]
 local function build_info_card(parent, x, y, w, h)
     local card = theme.card(parent, { x = x, y = y, w = w, h = h })
@@ -68,10 +78,13 @@ local function build_info_card(parent, x, y, w, h)
         text = "设备信息", px_size = theme.fs("label"), color = theme.C.t2 })
 
     local cfg = _G.project_config or {}
+    -- 「固件版本」拆成两部分：内核固件（整包 .soc 全称）+ 脚本项目版本（VERSION）
+    -- 第三列是该行右侧取值宽度比例：设备型号与内核固件名都长，单独放宽，避免被 fit_text 截断
     local rows = {
-        { "设备型号", cfg.name or "--" },
+        { "设备型号", cfg.name or _G.PROJECT or "--", 0.72 },
         { "主控芯片", cfg.chip or "--" },
-        { "固件版本", VERSION or "--" },
+        { "内核固件", kernel_fw_name(cfg), 0.72 },
+        { "脚本项目版本", VERSION or "--" },
         { "屏幕分辨率", string.format("%d × %d", scr_w, scr_h) },
     }
 
@@ -79,7 +92,7 @@ local function build_info_card(parent, x, y, w, h)
     for i, r in ipairs(rows) do
         theme.row(card, {
             x = pad, y = pad + theme.dp(24) + (i - 1) * row_h, w = w - 2 * pad, h = row_h,
-            text = r[1], sub = nil, right = r[2], right_w = math.floor(w * 0.62),
+            text = r[1], sub = nil, right = r[2], right_w = math.floor(w * (r[3] or 0.62)),
             px_size = theme.fs("caption"), right_px = theme.fs("caption"),
             right_color = theme.C.t1,
         })

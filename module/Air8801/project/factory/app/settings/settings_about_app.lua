@@ -14,7 +14,7 @@
 -- ==================== 设备信息 ====================
 local device_info = {
     device_name = (_G.project_config or {}).name or "Air8801",
-    model = "--",
+    model = "K8801",
     version = "1.0.0",
     kernel = "--",
     unique_id = "--",
@@ -26,34 +26,22 @@ device_info.version = _G.VERSION
 @return table 设备信息表
 ]]
 local function get_device_info()
-    -- 获取设备型号
-    device_info.model = (_G.project_config and _G.project_config.name) or ""
+    -- 设备型号：完整整机型号（K8801_232_RTP_7_1024x600_1），与桌面状态栏同一个值
+    local cfg = _G.project_config or {}
+    device_info.model = cfg.name or _G.PROJECT or "--"
     -- 获取MCU唯一ID（原始格式和十六进制格式）
     local ok, unique_id = pcall(mcu.unique_id)
     if ok and unique_id then
         -- 设备 ID 直接显示十六进制格式，不再保留原始格式
         device_info.unique_id = unique_id:toHex()
     end
-    -- 获取内核固件基础名称
-    local ok2, firmware = pcall(rtos.firmware)
-    if ok2 and firmware then
-        -- 获取版本号信息，more=true 返回版本号数字
-        local ok3, ver_str, ver_num = pcall(rtos.version, true)
-        if ok3 then
-            -- 拼接完整内核版本信息
-            -- 格式: LuatOS-SoC_V2022_PC_1
-            if firmware:find("LuatOS%-SoC") then
-                -- firmware 已经包含前缀，直接拼接版本号
-                device_info.kernel = firmware .. "_" .. tostring(ver_num)
-            else
-                -- 需要加上前缀
-                device_info.kernel = firmware .. "_" .. tostring(ver_num)
-            end
-        else
-            -- 获取版本号失败，只显示firmware
-            device_info.kernel = firmware
-        end
+    -- 内核固件名：统一走 config.kernel_firmware_name()（与设置主页同一个值）
+    local kernel = cfg.kernel_fw
+    if type(cfg.kernel_firmware_name) == "function" then
+        local ok2, name = pcall(cfg.kernel_firmware_name)
+        if ok2 and type(name) == "string" and name ~= "" then kernel = name end
     end
+    device_info.kernel = kernel or "--"
     return device_info
 end
 

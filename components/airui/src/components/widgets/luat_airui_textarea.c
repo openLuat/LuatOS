@@ -40,6 +40,8 @@ static void airui_textarea_apply_font(lv_obj_t *textarea, airui_text_font_state_
 static void airui_textarea_apply_password_mode(lv_obj_t *textarea, bool enabled);
 static int airui_textarea_apply_style_table(lv_obj_t *textarea, void *L, int idx);
 static void airui_textarea_focus_cb(lv_event_t *e);
+static void airui_textarea_valign_event_cb(lv_event_t *e);
+static void airui_textarea_apply_valign(lv_obj_t *textarea);
 static char *airui_textarea_dup_clipped_text(const char *text, uint32_t max_len, bool *truncated);
 static int airui_textarea_apply_text_fast(lv_obj_t *textarea, const char *text);
 static lv_obj_t *airui_textarea_get_valid_bound_keyboard(airui_textarea_data_t *data);
@@ -81,6 +83,8 @@ lv_obj_t *airui_textarea_create_from_config(void *L, int idx)
     const char *placeholder = airui_marshal_string(L, idx, "placeholder", NULL);
     int align = 0;
     bool has_align = airui_marshal_integer_opt(L, idx, "align", &align);
+    int align_vertical = AIRUI_TEXT_VALIGN_TOP;
+    bool has_align_vertical = airui_marshal_integer_opt(L, idx, "align_vertical", &align_vertical);
 
     lv_obj_t *textarea = lv_textarea_create(parent);
     if (textarea == NULL) {
@@ -133,6 +137,13 @@ lv_obj_t *airui_textarea_create_from_config(void *L, int idx)
         return NULL;
     }
 
+    // 文本布局先于焦点回调更新，系统键盘可以读取新光标位置。
+    lv_obj_add_event_cb(textarea, airui_textarea_valign_event_cb, LV_EVENT_VALUE_CHANGED, textarea);
+    lv_obj_add_event_cb(textarea, airui_textarea_valign_event_cb, LV_EVENT_SIZE_CHANGED, textarea);
+    lv_obj_add_event_cb(textarea, airui_textarea_valign_event_cb, LV_EVENT_STYLE_CHANGED, textarea);
+    lv_obj_t *label = lv_textarea_get_label(textarea);
+    lv_obj_add_event_cb(label, airui_textarea_valign_event_cb, LV_EVENT_STYLE_CHANGED, textarea);
+
     // 监听 focus 事件依次同步系统键盘焦点
     lv_obj_add_event_cb(textarea, airui_textarea_focus_cb, LV_EVENT_FOCUSED, NULL);
     lv_obj_add_event_cb(textarea, airui_textarea_focus_cb, LV_EVENT_DEFOCUSED, NULL);
@@ -141,18 +152,21 @@ lv_obj_t *airui_textarea_create_from_config(void *L, int idx)
     lv_obj_add_event_cb(textarea, airui_textarea_focus_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_add_event_cb(textarea, airui_textarea_focus_cb, LV_EVENT_DELETE, NULL);
 
-    airui_textarea_data_t *data = (airui_textarea_data_t *)luat_heap_malloc(sizeof(airui_textarea_data_t));
+    airui_textarea_data_t *data = (airui_textarea_data_t *)luat_heap_calloc(1, sizeof(airui_textarea_data_t));
     if (data == NULL) {
         airui_component_meta_free(meta);
         lv_obj_delete(textarea);
         return NULL;
     }
-    data->keyboard = NULL;
+    data->pad_top_base = lv_obj_get_style_pad_top(textarea, LV_PART_MAIN);
     airui_text_font_state_init(&data->font, 0);
     airui_text_font_read_config(&data->font, L, idx);
     airui_component_meta_set_user_data(meta, data, luat_heap_free);
     airui_textarea_apply_font(textarea, &data->font);
     (void)airui_textarea_apply_style_table(textarea, L_state, idx);
+    if (has_align_vertical) {
+        (void)airui_textarea_set_align_vertical(textarea, (airui_text_valign_t)align_vertical);
+    }
 
     // 绑定 Lua on_text_change 回调
     int callback_ref = airui_component_capture_callback(L, idx, "on_text_change");
@@ -365,6 +379,103 @@ int airui_textarea_set_align(lv_obj_t *textarea, lv_text_align_t align)
     }
 
     lv_textarea_set_align(textarea, align);
+    return AIRUI_OK;
+}
+
+static int32_t airui_textarea_valign_height(lv_obj_t *textarea, lv_obj_t *label, int32_t width)
+{
+    int32_t label_h = lv_obj_get_height(label);
+    if (lv_label_get_text(label)[0]) {
+        return label_h;
+    }
+
+    const char *text = lv_textarea_get_placeholder_text(textarea);
+    lv_part_t part = LV_PART_TEXTAREA_PLACEHOLDER;
+    const lv_font_t *font = lv_obj_get_style_text_font(textarea, part);
+    const lv_font_t *label_font = lv_obj_get_style_text_font(label, LV_PART_MAIN);
+    int32_t line_h = label_font ? lv_font_get_line_height(label_font) : 0;
+    if (!text || !text[0] || !font) {
+        return line_h;
+    }
+
+    lv_point_t size;
+    lv_text_get_size(&size, text, font,
+        lv_obj_get_style_text_letter_space(textarea, part),
+        lv_obj_get_style_text_line_space(textarea, part),
+        width, lv_textarea_get_one_line(textarea) ? LV_TEXT_FLAG_EXPAND : LV_TEXT_FLAG_NONE);
+    return LV_MAX(size.y, line_h);
+}
+
+static void airui_textarea_apply_valign(lv_obj_t *textarea)
+{
+    airui_component_meta_t *meta = airui_component_meta_get(textarea);
+    airui_textarea_data_t *data = meta ? meta->user_data : NULL;
+    if (!data || data->valign_busy) {
+        return;
+    }
+
+    int32_t pad = data->pad_top_base;
+    int32_t current_pad = lv_obj_get_style_pad_top(textarea, LV_PART_MAIN);
+    if (data->valign == AIRUI_TEXT_VALIGN_TOP && current_pad == pad) {
+        return;
+    }
+
+    data->valign_busy = true;
+    lv_obj_update_layout(textarea);
+    current_pad = lv_obj_get_style_pad_top(textarea, LV_PART_MAIN);
+    int32_t extra = 0;
+    lv_obj_t *label = lv_textarea_get_label(textarea);
+    int32_t width = lv_obj_get_content_width(textarea);
+    int32_t height = lv_obj_get_content_height(textarea) + current_pad - pad;
+    if (label && width > 0 && height > 0 && data->valign != AIRUI_TEXT_VALIGN_TOP) {
+        extra = LV_MAX(0, height - airui_textarea_valign_height(textarea, label, width));
+        pad += data->valign == AIRUI_TEXT_VALIGN_MIDDLE ? extra / 2 : extra;
+    }
+
+    if (pad != current_pad) {
+        lv_obj_set_style_pad_top(textarea, pad, LV_PART_MAIN);
+        lv_obj_update_layout(textarea);
+    }
+    if (extra > 0) {
+        /* LVGL can start a caret scroll using the padding from before the text change. */
+        lv_obj_scroll_to_y(textarea, 0, LV_ANIM_OFF);
+    } else if (pad != current_pad && label && height > 0) {
+        lv_point_t cursor;
+        lv_label_get_letter_pos(label, lv_textarea_get_cursor_pos(textarea), &cursor);
+        const lv_font_t *font = lv_obj_get_style_text_font(label, LV_PART_MAIN);
+        int32_t line_h = font ? lv_font_get_line_height(font) : 0;
+        int32_t scroll = lv_obj_get_scroll_top(textarea);
+        int32_t bottom = cursor.y + line_h;
+        if (cursor.y < scroll) {
+            scroll = cursor.y;
+        } else if (bottom > scroll + height) {
+            scroll = bottom - height;
+        }
+        lv_obj_scroll_to_y(textarea, LV_MAX(0, scroll), LV_ANIM_OFF);
+    }
+    data->valign_busy = false;
+}
+
+static void airui_textarea_valign_event_cb(lv_event_t *e)
+{
+    airui_textarea_apply_valign(lv_event_get_user_data(e));
+}
+
+int airui_textarea_set_align_vertical(lv_obj_t *textarea, airui_text_valign_t align)
+{
+    if (textarea == NULL ||
+        (align != AIRUI_TEXT_VALIGN_TOP && align != AIRUI_TEXT_VALIGN_MIDDLE &&
+         align != AIRUI_TEXT_VALIGN_BOTTOM)) {
+        return AIRUI_ERR_INVALID_PARAM;
+    }
+
+    airui_component_meta_t *meta = airui_component_meta_get(textarea);
+    if (!meta || meta->component_type != AIRUI_COMPONENT_TEXTAREA || !meta->user_data) {
+        return AIRUI_ERR_INVALID_PARAM;
+    }
+    airui_textarea_data_t *data = meta->user_data;
+    data->valign = align;
+    airui_textarea_apply_valign(textarea);
     return AIRUI_OK;
 }
 
@@ -647,11 +758,11 @@ int airui_textarea_attach_keyboard(lv_obj_t *textarea, lv_obj_t *keyboard)
 
     airui_textarea_data_t *data = (airui_textarea_data_t *)meta->user_data;
     if (data == NULL) {
-        data = (airui_textarea_data_t *)luat_heap_malloc(sizeof(airui_textarea_data_t));
+        data = (airui_textarea_data_t *)luat_heap_calloc(1, sizeof(airui_textarea_data_t));
         if (data == NULL) {
             return AIRUI_ERR_NO_MEM;
         }
-        data->keyboard = NULL;
+        data->pad_top_base = lv_obj_get_style_pad_top(textarea, LV_PART_MAIN);
         airui_component_meta_set_user_data(meta, data, luat_heap_free);
     }
     data->keyboard = keyboard;

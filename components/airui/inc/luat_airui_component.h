@@ -215,7 +215,7 @@ typedef struct {
 } airui_msgbox_data_t;
 
 /**
- * Label 文本垂直对齐。LVGL 的 text_align 只有水平方向。
+ * 文本垂直对齐。LVGL 的 text_align 只有水平方向。
  */
 typedef enum {
     AIRUI_TEXT_VALIGN_TOP = 0,
@@ -247,6 +247,9 @@ typedef struct {
 typedef struct {
     lv_obj_t *keyboard;
     airui_text_font_state_t font;
+    airui_text_valign_t valign;
+    int32_t pad_top_base;
+    bool valign_busy;
 } airui_textarea_data_t;
 
 /* airui_input_composing_type_t and airui_input_session_t
@@ -654,6 +657,7 @@ int airui_win_set_style(lv_obj_t *win, void *L, int idx); //按样式表设置�
 lv_obj_t *airui_textarea_create_from_config(void *L, int idx);
 int airui_textarea_set_style(lv_obj_t *textarea, void *L, int idx); //按样式表设置 textarea 样式
 int airui_textarea_set_align(lv_obj_t *textarea, lv_text_align_t align); //设置文本对齐
+int airui_textarea_set_align_vertical(lv_obj_t *textarea, airui_text_valign_t align);
 int airui_textarea_set_disabled(lv_obj_t *textarea, bool disabled); //设置禁用状态
 int airui_textarea_set_text(lv_obj_t *textarea, const char *text); //设置文本内容
 const char *airui_textarea_get_text(lv_obj_t *textarea); //获取文本内容

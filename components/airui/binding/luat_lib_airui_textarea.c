@@ -37,7 +37,8 @@
  * @int config.max_len 最大字符数，默认 256
  * @string config.font 字体类型，传 "hzfont" 时启用 hzfont
  * @int config.font_size 字体大小，使用 hzfont 时生效
- * @int config.align 文本对齐方式，使用 `airui.TEXT_ALIGN_LEFT/CENTER/RIGHT`
+ * @int config.align 文本水平对齐，使用 `airui.TEXT_ALIGN_LEFT/CENTER/RIGHT`
+ * @int config.align_vertical 文本垂直对齐，使用 `airui.TEXT_VALIGN_TOP/MIDDLE/BOTTOM`，默认顶部
  * @bool config.disabled 初始是否禁用输入，默认 false
  * @string config.text 初始文本
  * @string config.placeholder 占位提示
@@ -163,6 +164,26 @@ static int l_textarea_set_align(lua_State *L) {
 }
 
 /**
+ * 设置输入文字及占位文字的垂直对齐方式。
+ * @api textarea:set_align_vertical(align)
+ * @int align airui.TEXT_VALIGN_TOP/MIDDLE/BOTTOM
+ * @return nil
+ */
+static int l_textarea_set_align_vertical(lua_State *L)
+{
+    lv_obj_t *textarea = airui_check_component(L, 1, AIRUI_TEXTAREA_MT);
+    lua_Integer align = luaL_checkinteger(L, 2);
+    if (align != AIRUI_TEXT_VALIGN_TOP && align != AIRUI_TEXT_VALIGN_MIDDLE &&
+        align != AIRUI_TEXT_VALIGN_BOTTOM) {
+        return luaL_argerror(L, 2, "expected TEXT_VALIGN_TOP, MIDDLE or BOTTOM");
+    }
+    if (airui_textarea_set_align_vertical(textarea, (airui_text_valign_t)align) != AIRUI_OK) {
+        return luaL_error(L, "failed to set textarea vertical alignment");
+    }
+    return 0;
+}
+
+/**
  * Textarea:set_disabled(disabled)
  * @api textarea:set_disabled(disabled)
  * @boolean disabled 是否禁用输入
@@ -243,6 +264,7 @@ void airui_register_textarea_meta(lua_State *L) {
         {"set_mode", l_textarea_set_mode},
         {"set_style", l_textarea_set_style},
         {"set_align", l_textarea_set_align},
+        {"set_align_vertical", l_textarea_set_align_vertical},
         {"set_disabled", l_textarea_set_disabled},
         {"set_on_text_change", l_textarea_set_on_change},
         {"attach_keyboard", l_textarea_attach_keyboard},

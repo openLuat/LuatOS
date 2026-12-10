@@ -11,6 +11,7 @@
 #include "luat_base.h"
 
 #ifdef LUAT_USE_CRYPTO_ASYNC
+#include "luat_crypto_arch.h"
 #include "luat_malloc.h"
 #include "luat_rtos.h"
 
@@ -39,7 +40,7 @@ static void reduce_once(uint16_t *out, const uint16_t *low, uint32_t high,
  * 4*(B-1)^2 + (B-1) + 4*B = 4*B^2 - 3*B + 3 < 2^32.
  * Each column writes its reduced limb once for both input digits.
  * count is even, and out may alias a or b. */
-static void montgomery_mul(uint16_t *out, const uint16_t *a, const uint16_t *b,
+static LUAT_CRYPTO_THUMB_FUNC void montgomery_mul(uint16_t *out, const uint16_t *a, const uint16_t *b,
                            const uint16_t *modulus, size_t count,
                            uint32_t neg_inverse, uint16_t *tmp)
 {
@@ -58,7 +59,7 @@ static void montgomery_mul(uint16_t *out, const uint16_t *a, const uint16_t *b,
         /* Contributions from a1 and f1 are one column to the left of
          * a0 and f0. Folding them into the next carry reuses both loads. */
         carry += a1 * b[1] + f1 * modulus[1];
-#if defined(__GNUC__) && defined(__ARM_ARCH_7M__)
+#if defined(LUAT_CRYPTO_MODEXP_ARM32)
         /* Four row factors and three advancing pointers must stay in
          * registers. GCC -Os otherwise spills operands inside this loop. */
         const uint16_t *bp = b + 2;
@@ -113,12 +114,12 @@ static void montgomery_mul(uint16_t *out, const uint16_t *a, const uint16_t *b,
  * t is word-aligned. Each stored 16-bit lane has a zero top bit; replacing
  * its low 15 bits retains that zero when writing a pair with one STR.
  * The bound for four products is the same as in montgomery_mul(). */
-static uint32_t add_four_rows(uint16_t *t, const uint16_t *y, size_t len, const uint16_t *coeff,
+static LUAT_CRYPTO_THUMB_FUNC uint32_t add_four_rows(uint16_t *t, const uint16_t *y, size_t len, const uint16_t *coeff,
                               uint32_t carry)
 {
     uint32_t c0 = coeff[0], c1 = coeff[1], c2 = coeff[2], c3 = coeff[3];
     uint32_t v0, v1 = y[-3], v2 = y[-2], v3 = y[-1], sum;
-#if defined(__GNUC__) && defined(__ARM_ARCH_7M__)
+#if defined(LUAT_CRYPTO_MODEXP_ARM32)
     size_t groups = len / 4;
     uint32_t low;
     if (groups) {
@@ -363,7 +364,7 @@ static void select_window(uint16_t *selected, const volatile uint16_t *table,
                           size_t count, uint32_t window, size_t rows)
 {
     memset(selected, 0, count * sizeof(*selected));
-#if defined(__GNUC__) && defined(__ARM_ARCH_7M__)
+#if defined(LUAT_CRYPTO_MODEXP_ARM32)
     typedef uint32_t alias_word __attribute__((__may_alias__));
     const volatile alias_word *src = (const volatile alias_word *)(const volatile void *)table;
     alias_word *dst = (alias_word *)(void *)selected;

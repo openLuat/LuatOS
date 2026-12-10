@@ -73,10 +73,10 @@ static int pbkdf2_prf(pbkdf2_hmac_t *hmac, const uint8_t *input, size_t length,
 }
 
 
-/* EC718HM's software mbed TLS 2.28 context exposes the eight chaining
- * words after processing the HMAC pad. Other backends use the streaming API. */
-#if defined(LUAT_EC7XX_CSDK) && defined(TYPE_EC718HM) && defined(__ARM_ARCH_7M__) && \
-    defined(__GNUC__) && MBEDTLS_VERSION_MAJOR == 2 && !defined(MBEDTLS_SHA512_ALT) && !defined(MBEDTLS_SHA512_PROCESS_ALT)
+/* Only the standard mbed TLS 2 software context exposes the chaining words. */
+#include "luat_crypto_arch.h"
+#if MBEDTLS_VERSION_MAJOR == 2 && !defined(MBEDTLS_SHA512_ALT) && !defined(MBEDTLS_SHA512_PROCESS_ALT) && \
+    (defined(LUAT_CRYPTO_SHA512_ARM32))
 #define PBKDF2_FIXED_SHA512
 #include "luat_crypto_sha512_thumb2.h"
 
@@ -166,7 +166,7 @@ int luat_crypto_pbkdf2_sha512(const uint8_t *pw, size_t plen, const uint8_t *sal
         ret = pbkdf2_prf(&hmac, salt, slen, index, u);
         if (ret != 0) goto cleanup;
 #ifdef PBKDF2_FIXED_SHA512
-        /* EC718HM is little endian. U1 arrives as raw SHA-512 bytes. */
+        /* The selected kernels use little-endian words. U1 arrives as raw SHA-512 bytes. */
         for (unsigned i = 0; i < 8; ++i) {
             uint64_t word;
             memcpy(&word, u + 8 * i, sizeof(word));

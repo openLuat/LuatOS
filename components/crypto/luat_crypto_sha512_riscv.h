@@ -1,0 +1,62 @@
+/* RV32I uses immediate shifts and OR for SHA-512 rotations. */
+#ifndef LUAT_CRYPTO_SHA512_RISCV_H
+#define LUAT_CRYPTO_SHA512_RISCV_H
+
+#if __riscv_xlen == 32
+/* For rotations over 32 bits, exchange the halves before the funnel shift.
+ * All SHA-512 rotation counts have a nonzero remainder modulo 32. */
+#define LUAT_SHA512_ROR(n)                                                     \
+    static inline uint64_t sha512_ror##n(uint64_t x)                           \
+    {                                                                          \
+        uint32_t lo = (n) < 32 ? (uint32_t)x : (uint32_t)(x >> 32);            \
+        uint32_t hi = (n) < 32 ? (uint32_t)(x >> 32) : (uint32_t)x;            \
+        uint32_t low, high, tmp;                                                \
+        __asm__("srli %[low], %[lo], %[right]\n\t"                             \
+                "slli %[tmp], %[hi], %[left]\n\t"                              \
+                "or %[low], %[low], %[tmp]\n\t"                                \
+                "srli %[high], %[hi], %[right]\n\t"                            \
+                "slli %[tmp], %[lo], %[left]\n\t"                              \
+                "or %[high], %[high], %[tmp]"                                  \
+                : [low] "=&r"(low), [high] "=&r"(high), [tmp] "=&r"(tmp)      \
+                : [lo] "r"(lo), [hi] "r"(hi), [right] "i"((n) % 32),           \
+                  [left] "i"(32 - (n) % 32));                                  \
+        return ((uint64_t)high << 32) | low;                                    \
+    }
+#else
+#error Unsupported RISC-V XLEN
+#endif
+
+LUAT_SHA512_ROR(1)
+LUAT_SHA512_ROR(8)
+LUAT_SHA512_ROR(19)
+LUAT_SHA512_ROR(61)
+LUAT_SHA512_ROR(28)
+LUAT_SHA512_ROR(34)
+LUAT_SHA512_ROR(39)
+LUAT_SHA512_ROR(14)
+LUAT_SHA512_ROR(18)
+LUAT_SHA512_ROR(41)
+#undef LUAT_SHA512_ROR
+
+static inline uint64_t sha512_small0(uint64_t x)
+{
+    return sha512_ror1(x) ^ sha512_ror8(x) ^ (x >> 7);
+}
+
+static inline uint64_t sha512_small1(uint64_t x)
+{
+    return sha512_ror19(x) ^ sha512_ror61(x) ^ (x >> 6);
+}
+
+static inline uint64_t sha512_big0(uint64_t x)
+{
+    return sha512_ror28(x) ^ sha512_ror34(x) ^ sha512_ror39(x);
+}
+
+static inline uint64_t sha512_big1(uint64_t x)
+{
+    return sha512_ror14(x) ^ sha512_ror18(x) ^ sha512_ror41(x);
+}
+
+#include "luat_crypto_sha512_fixed_rounds.h"
+#endif

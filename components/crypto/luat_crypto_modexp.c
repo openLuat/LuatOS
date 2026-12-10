@@ -37,6 +37,26 @@ static uint32_t limb_product(uint32_t a, uint32_t digit)
 #define limb_product(a, digit) ((uint32_t)(a) * (uint32_t)(digit))
 #endif
 
+#if defined(LUAT_CRYPTO_MODEXP_RV32)
+/* Accumulate two independent pairs before combining them. All four products
+ * fit a word and use the low-result instruction shared by M and Zmmul. */
+static inline uint32_t dot_four_rv32(uint32_t c0, uint32_t v0, uint32_t c1, uint32_t v1,
+                                    uint32_t c2, uint32_t v2, uint32_t c3, uint32_t v3)
+{
+    uint32_t first, second, product;
+    __asm__("mul %0, %3, %4\n"
+            "mul %1, %5, %6\n"
+            "add %0, %0, %1\n"
+            "mul %1, %7, %8\n"
+            "mul %2, %9, %10\n"
+            "add %1, %1, %2\n"
+            "add %0, %0, %1"
+            : "=&r"(first), "=&r"(second), "=&r"(product)
+            : "r"(c0), "r"(v0), "r"(c1), "r"(v1), "r"(c2), "r"(v2), "r"(c3), "r"(v3));
+    return first;
+}
+#endif
+
 /* low and out are distinct. The unreduced value is below twice modulus. */
 static void reduce_once(uint16_t *out, const uint16_t *low, uint32_t high,
                         const uint16_t *modulus, size_t count)
@@ -171,6 +191,21 @@ static LUAT_CRYPTO_THUMB_FUNC uint32_t add_four_rows(uint16_t *t, const uint16_t
 #undef OLD_HIGH
 #undef LUAT_MONT_SQUARE_COL
     }
+#elif defined(LUAT_CRYPTO_MODEXP_RV32)
+    /* Rotate register roles after each column. len is a multiple of four. */
+#define LUAT_RV32_PRODUCT_COLUMN(offset, newest, p1, p2, p3) do { \
+        newest = y[j + (offset)]; \
+        sum = t[j + (offset)] + carry + dot_four_rv32(c0, newest, c1, p1, c2, p2, c3, p3); \
+        t[j + (offset)] = (uint16_t)(sum & LIMB_MASK); \
+        carry = sum >> LIMB_BITS; \
+    } while (0)
+    for (size_t j = 0; j < len; j += 4) {
+        LUAT_RV32_PRODUCT_COLUMN(0, v0, v3, v2, v1);
+        LUAT_RV32_PRODUCT_COLUMN(1, v1, v0, v3, v2);
+        LUAT_RV32_PRODUCT_COLUMN(2, v2, v1, v0, v3);
+        LUAT_RV32_PRODUCT_COLUMN(3, v3, v2, v1, v0);
+    }
+#undef LUAT_RV32_PRODUCT_COLUMN
 #else
     for (size_t j = 0; j < len; ++j) {
         v0 = y[j];

@@ -15,6 +15,13 @@
 #if !defined(__thumb2__)
 #define LUAT_CRYPTO_THUMB_FUNC __attribute__((target("thumb"), noinline))
 #endif
+#elif defined(__riscv) && !defined(__riscv_32e) && !defined(__riscv_abi_rve)
+#if __riscv_xlen == 32 && __SIZEOF_POINTER__ == 4
+#define LUAT_CRYPTO_SHA512_RV32 1
+#if defined(__riscv_mul) || defined(__riscv_zmmul)
+#define LUAT_CRYPTO_MODEXP_RV32 1
+#endif
+#endif
 #endif
 #endif
 

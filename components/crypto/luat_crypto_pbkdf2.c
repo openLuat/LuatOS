@@ -76,13 +76,17 @@ static int pbkdf2_prf(pbkdf2_hmac_t *hmac, const uint8_t *input, size_t length,
 /* Only the standard mbed TLS 2 software context exposes the chaining words. */
 #include "luat_crypto_arch.h"
 #if MBEDTLS_VERSION_MAJOR == 2 && !defined(MBEDTLS_SHA512_ALT) && !defined(MBEDTLS_SHA512_PROCESS_ALT) && \
-    (defined(LUAT_CRYPTO_SHA512_ARM32))
+    (defined(LUAT_CRYPTO_SHA512_ARM32) || defined(LUAT_CRYPTO_SHA512_RV32))
 #define PBKDF2_FIXED_SHA512
 typedef struct {
     uint64_t w[80], ring[8], constants[80], total[8];
 } pbkdf2_fixed_t;
 
+#if defined(LUAT_CRYPTO_SHA512_ARM32)
 #include "luat_crypto_sha512_thumb2.h"
+#else
+#include "luat_crypto_sha512_riscv.h"
+#endif
 
 /* SHA-512 round constants, FIPS 180-4 section 4.2.3. */
 static const uint64_t sha512_k[80] = {

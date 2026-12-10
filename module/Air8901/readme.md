@@ -56,7 +56,7 @@ factory/
 | 项目 | 配置 |
 | --- | --- |
 | 项目名和脚本版本 | `Air8901`，`001.999.000`，以 [main.lua](code/main.lua) 为准 |
-| 底层固件 | [Air780EHM V2058 119](core/LuatOS-SoC_V2058_Air780EHM_119.soc)，HZFONT + BIG_SCRIPT，脚本分区 1024 KiB |
+| 底层固件 | Air780EHM V2058 119，HZFONT + BIG_SCRIPT，脚本分区 1024 KiB |
 | Lua | Lua 5.3，64 位整数 |
 | 烧录工具 | Luatools 或 LuatOS CLI |
 | 官方扩展库 | `excloud.lua`、`exmtn.lua`、`httpplus.lua`、`libfota3.lua` |

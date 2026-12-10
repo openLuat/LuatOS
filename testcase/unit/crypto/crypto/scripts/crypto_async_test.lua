@@ -89,6 +89,15 @@ function suite.test_async_vectors()
         assert(crypto.modexp("\x20", "\x00", "\x01").wait() == "\x00", "modulus one")
         assert(crypto.modexp("\x20", "\x00", "\x03").wait() == "\x01", "zero exponent")
         assert(crypto.modexp("\x20", "\x02", "\x03").wait() == "\x01", "base reduction")
+        -- Exercise high and low limbs on both sides of the folding cutoff.
+        local packed_base = string.fromHex("ffff7fff00017ffffffe80008001")
+        for _, vector in ipairs({
+            {"7fffffffffffffffffffffffffff8001", "7dda8377df64f03fbf1183d4b820c650"},
+            {"7ffffffffffffffffffffffffffeffff", "0ec0edb8959350ada33d10f26cac7447"},
+        }) do
+            assert(crypto.modexp(packed_base, "\xff\x01\x5a", string.fromHex(vector[1])).wait()
+                == string.fromHex(vector[2]), "multi-limb modexp " .. vector[1])
+        end
         assert(crypto.modexp(bases[1], "\x00" .. low, modulus).wait() == low_result, "leading zero exponent")
         expect_error(table.pack(crypto.modexp("b", "e", "\x00").wait()))
         expect_error(table.pack(crypto.modexp("b", "e", "\x0e").wait()))

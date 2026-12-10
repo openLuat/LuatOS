@@ -76,7 +76,7 @@ static int pbkdf2_prf(pbkdf2_hmac_t *hmac, const uint8_t *input, size_t length,
 /* EC718HM's software mbed TLS 2.28 context exposes the eight chaining
  * words after processing the HMAC pad. Other backends use the streaming API. */
 #if defined(LUAT_EC7XX_CSDK) && defined(TYPE_EC718HM) && defined(__ARM_ARCH_7M__) && \
-    defined(__GNUC__) && MBEDTLS_VERSION_MAJOR == 2 && !defined(MBEDTLS_SHA512_ALT)
+    defined(__GNUC__) && MBEDTLS_VERSION_MAJOR == 2 && !defined(MBEDTLS_SHA512_ALT) && !defined(MBEDTLS_SHA512_PROCESS_ALT)
 #define PBKDF2_FIXED_SHA512
 #include "luat_crypto_sha512_thumb2.h"
 

@@ -17,6 +17,7 @@
 #define FT8756_RECORD_SIZE 7
 #define FT8756_POLL_MS 16
 #define FT8756_RETRY_TICKS 8
+#define FT8756_RECOVER_TICKS 8
 #define FT8756_KICK 1u
 #define FT8756_QUEUED 2u
 #define FT8756_ACTIVE 4u
@@ -117,6 +118,7 @@ static struct {
     luat_rtos_timer_t timer;
     struct contact contacts[FT8756_SLOTS];
     uint8_t failures;
+    uint8_t recover_ticks;
     bool reset_open, irq_open;
 } tp;
 
@@ -197,6 +199,40 @@ static void touch_timer(void *token)
     request_read(id, retry);
 }
 
+/* 硬复位 + 初始化序列。init() 与读失败后的恢复路径共用。 */
+static int hw_init(luat_tp_config_t *cfg)
+{
+    int rc = luat_gpio_set(cfg->pin_rst, LUAT_GPIO_LOW);
+    if (rc) {
+        LLOGE("reset assert failed: %d", rc);
+        return rc;
+    }
+    luat_rtos_task_sleep(20);
+    rc = luat_gpio_set(cfg->pin_rst, LUAT_GPIO_HIGH);
+    if (rc) {
+        LLOGE("reset GPIO release failed: %d", rc);
+        return rc;
+    }
+    luat_rtos_task_sleep(200);
+
+    static const uint8_t signature[] = {0x23, 0x00, 0x09, 0x00, 0x21, 0x34};
+    uint8_t data[32] = {0};
+    for (unsigned i = 0; i < sizeof(init_sequence) / sizeof(init_sequence[0]); i++) {
+        const struct init_op *op = &init_sequence[i];
+        rc = transfer(cfg, op->page, op->reg, op->read_len ? NULL : &op->value, data, op->read_len);
+        if (rc) {
+            LLOGE("init step=%u page=%02X reg=%02X rc=%d", i, op->page, op->reg, rc);
+            return rc;
+        }
+        if (!i && memcmp(data, signature, sizeof(signature))) {
+            LLOGE("unexpected E9 signature %02X%02X%02X%02X%02X%02X",
+                  data[0], data[1], data[2], data[3], data[4], data[5]);
+            return -1;
+        }
+    }
+    return 0;
+}
+
 static int init(luat_tp_config_t *cfg)
 {
     if (tp.cfg || cfg->soft_i2c || cfg->w <= 0 || cfg->h <= 0 ||
@@ -225,28 +261,9 @@ static int init(luat_tp_config_t *cfg)
         return rc;
     }
     tp.reset_open = true;
-    luat_rtos_task_sleep(20);
-    rc = luat_gpio_set(cfg->pin_rst, LUAT_GPIO_HIGH);
+    rc = hw_init(cfg);
     if (rc) {
-        LLOGE("reset GPIO release failed: %d", rc);
         return rc;
-    }
-    luat_rtos_task_sleep(200);
-
-    static const uint8_t signature[] = {0x23, 0x00, 0x09, 0x00, 0x21, 0x34};
-    uint8_t data[32];
-    for (unsigned i = 0; i < sizeof(init_sequence) / sizeof(init_sequence[0]); i++) {
-        const struct init_op *op = &init_sequence[i];
-        rc = transfer(cfg, op->page, op->reg, op->read_len ? NULL : &op->value, data, op->read_len);
-        if (rc) {
-            LLOGE("init step=%u page=%02X reg=%02X rc=%d", i, op->page, op->reg, rc);
-            return rc;
-        }
-        if (!i && memcmp(data, signature, sizeof(signature))) {
-            LLOGE("unexpected E9 signature %02X%02X%02X%02X%02X%02X",
-                  data[0], data[1], data[2], data[3], data[4], data[5]);
-            return -1;
-        }
     }
 
     generation += FT8756_FLAGS + 1;
@@ -303,20 +320,56 @@ static int deinit(luat_tp_config_t *cfg)
     return 0;
 }
 
+/* 连续读失败后当前触点不可信，补一帧全松开，避免上层一直停在按下态。 */
+static void release_all(luat_tp_config_t *cfg)
+{
+    luat_tp_data_t *points = cfg->tp_data;
+    uint32_t now = (uint32_t)luat_mcu_ticks();
+
+    memset(points, 0, sizeof(cfg->tp_data));
+    for (unsigned i = 0; i < cfg->tp_num && i < LUAT_TP_TOUCH_MAX; i++) {
+        if (!tp.contacts[i].active) {
+            continue;
+        }
+        points[i] = (luat_tp_data_t){
+            .timestamp = now, .track_id = i,
+            .x_coordinate = tp.contacts[i].x, .y_coordinate = tp.contacts[i].y,
+            .event = TP_EVENT_TYPE_UP,
+        };
+    }
+    memset(tp.contacts, 0, sizeof(tp.contacts));
+}
+
 static int read_failure(int rc, uint8_t reg)
 {
+    luat_tp_config_t *cfg = tp.cfg;
+
     if (tp.failures < 3) {
         if (!tp.failures) {
             LLOGW("report reg=0x%02X failed: %d", reg, rc);
         }
         if (++tp.failures == 3) {
             LLOGW("report reg=0x%02X failed repeatedly: %d; will retry", reg, rc);
-            memset(tp.contacts, 0, sizeof(tp.contacts));
-            memset(tp.cfg->tp_data, 0, sizeof(tp.cfg->tp_data));
-            update_work(tp.cfg->read_message_id, FT8756_RETRY, FT8756_KICK);
-            return rc;
+            release_all(cfg);
+            update_work(cfg->read_message_id, FT8756_RETRY, FT8756_KICK);
+            /* 返回 0 让上层把这一帧松开事件处理掉 */
+            return 0;
         }
-        update_work(tp.cfg->read_message_id, FT8756_KICK, 0);
+        update_work(cfg->read_message_id, FT8756_KICK, 0);
+        return LUAT_TP_READ_NO_FRAME;
+    }
+
+    /* 重试仍然失败：I2C 或触摸 IC 可能已经卡死，定期硬复位后重新初始化。 */
+    if (++tp.recover_ticks < FT8756_RECOVER_TICKS) {
+        return LUAT_TP_READ_NO_FRAME;
+    }
+    tp.recover_ticks = 0;
+    if (hw_init(cfg) == 0) {
+        LLOGI("report recovered by hardware reset");
+        tp.failures = 0;
+        update_work(cfg->read_message_id, FT8756_KICK, FT8756_RETRY);
+    } else {
+        LLOGW("touch hardware reset failed: %d", rc);
     }
     return LUAT_TP_READ_NO_FRAME;
 }
@@ -357,6 +410,7 @@ static int read_points(luat_tp_config_t *cfg, luat_tp_data_t *points)
         update_work(cfg->read_message_id, 0, FT8756_RETRY);
     }
     tp.failures = 0;
+    tp.recover_ticks = 0;
     unsigned count = 0;
     bool changed = false;
     luat_tp_data_t frame[LUAT_TP_TOUCH_MAX] = {0};

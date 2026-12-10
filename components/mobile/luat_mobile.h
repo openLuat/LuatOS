@@ -167,6 +167,10 @@ void luat_mobile_set_sim_detect_sim0_first(void);
 #define LUAT_MOBILE_APDU_ERR_NO_MEM (-13)
 #define LUAT_MOBILE_APDU_ERR_SIM_CONFIG (-1004)
 
+static inline int luat_mobile_apdu_is_hex(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+}
+
 typedef enum {
     LUAT_MOBILE_APDU_CSIM,
     LUAT_MOBILE_APDU_CCHO,
@@ -195,10 +199,9 @@ int luat_mobile_apdu_cgla(uint8_t session_id, const char *apdu, uint16_t apdu_le
 int luat_mobile_apdu_cchc(uint8_t session_id);
 #endif
 
-int luat_mobile_apdu_lua_csim(lua_State *L);
-int luat_mobile_apdu_lua_ccho(lua_State *L);
-int luat_mobile_apdu_lua_cgla(lua_State *L);
-int luat_mobile_apdu_lua_cchc(lua_State *L);
+/* Common Lua submission for arguments already validated by the binding. */
+int luat_mobile_apdu_lua_submit(lua_State *L, luat_mobile_apdu_op_t op, uint8_t channel,
+                               const char *input, uint16_t input_len);
 #endif
 
 

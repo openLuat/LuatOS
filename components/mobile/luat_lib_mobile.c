@@ -593,6 +593,106 @@ static int l_mobile_sim_pin(lua_State* L) {
     return 1;
 }
 
+#ifdef LUAT_USE_MOBILE_APDU
+static int apdu_invalid_argument(lua_State *L) {
+    lua_pushnil(L);
+    lua_pushinteger(L, LUAT_MOBILE_APDU_ERR_INVALID);
+    return 2;
+}
+
+static const char *apdu_check_hex(lua_State *L, int index, size_t *len, size_t min, size_t max) {
+    if (lua_type(L, index) != LUA_TSTRING) return NULL;
+    const char *text = lua_tolstring(L, index, len);
+    if (*len < min || *len > max || (*len & 1)) return NULL;
+    for (size_t i = 0; i < *len; ++i) {
+        if (!luat_mobile_apdu_is_hex(text[i])) return NULL;
+    }
+    return text;
+}
+
+static uint8_t apdu_check_channel(lua_State *L, int index) {
+    if (!lua_isinteger(L, index)) return 0;
+    lua_Integer channel = lua_tointeger(L, index);
+    return channel >= 1 && channel <= 19 ? (uint8_t)channel : 0;
+}
+
+/* The single active SIM interface is numbered 0. */
+static int apdu_valid_index(lua_State *L) {
+    return lua_isinteger(L, 1) && lua_tointeger(L, 1) == 0;
+}
+
+/*
+在当前 SIM 的基本通道上发送 APDU。需加载 sys 并在可挂起的任务中调用。
+四个 APDU 接口一次只处理一个请求，忙时立即返回 nil, mobile.APDU_ERR_BUSY。
+等待由底层 SDK 控制。返回保留卡片状态字，不自动处理 61xx 或 6Cxx。
+@api mobile.csim(index, apdu)
+@int 必填的 SIM 接口编号，双卡单待固定为 0。通过 mobile.simid 切换当前激活的物理卡槽
+@string 8 到 520 个 HEX 字符，长度必须为偶数
+@return string 大写响应 HEX（含 SW1SW2），失败返回 nil
+@return int 错误码，成功返回 nil
+@usage
+local resp, err = mobile.csim(0, "00A40004023F00")
+*/
+static int l_mobile_csim(lua_State *L) {
+    if (!apdu_valid_index(L)) return apdu_invalid_argument(L);
+    size_t len;
+    const char *apdu = apdu_check_hex(L, 2, &len, 8, LUAT_MOBILE_APDU_MAX_HEX_LEN);
+    if (!apdu) return apdu_invalid_argument(L);
+    return luat_mobile_apdu_lua_submit(L, LUAT_MOBILE_APDU_CSIM, 0, apdu, (uint16_t)len);
+}
+
+/*
+在当前 SIM 上打开逻辑通道并选择 AID。需加载 sys 并在可挂起的任务中调用。
+@api mobile.ccho(index, aid)
+@int 必填的 SIM 接口编号，双卡单待固定为 0
+@string 2 到 32 个 HEX 字符，长度必须为偶数
+@return int 逻辑通道号 1 到 19，失败返回 nil
+@return int 错误码，成功返回 nil
+*/
+static int l_mobile_ccho(lua_State *L) {
+    if (!apdu_valid_index(L)) return apdu_invalid_argument(L);
+    size_t len;
+    const char *aid = apdu_check_hex(L, 2, &len, 2, LUAT_MOBILE_APDU_MAX_AID_HEX_LEN);
+    if (!aid) return apdu_invalid_argument(L);
+    return luat_mobile_apdu_lua_submit(L, LUAT_MOBILE_APDU_CCHO, 0, aid, (uint16_t)len);
+}
+
+/*
+在已打开的逻辑通道上发送 APDU。需加载 sys 并在可挂起的任务中调用。
+返回保留卡片状态字，不自动处理 61xx 或 6Cxx。
+@api mobile.cgla(index, channel, apdu)
+@int 必填的 SIM 接口编号，双卡单待固定为 0
+@int 逻辑通道号 1 到 19
+@string 8 到 520 个 HEX 字符，长度必须为偶数
+@return string 大写响应 HEX（含 SW1SW2），失败返回 nil
+@return int 错误码，成功返回 nil
+*/
+static int l_mobile_cgla(lua_State *L) {
+    if (!apdu_valid_index(L)) return apdu_invalid_argument(L);
+    uint8_t channel = apdu_check_channel(L, 2);
+    if (!channel) return apdu_invalid_argument(L);
+    size_t len;
+    const char *apdu = apdu_check_hex(L, 3, &len, 8, LUAT_MOBILE_APDU_MAX_HEX_LEN);
+    if (!apdu) return apdu_invalid_argument(L);
+    return luat_mobile_apdu_lua_submit(L, LUAT_MOBILE_APDU_CGLA, channel, apdu, (uint16_t)len);
+}
+
+/*
+关闭已打开的逻辑通道。需加载 sys 并在可挂起的任务中调用。
+@api mobile.cchc(index, channel)
+@int 必填的 SIM 接口编号，双卡单待固定为 0
+@int 逻辑通道号 1 到 19
+@return boolean 成功返回 true，失败返回 nil
+@return int 错误码，成功返回 nil
+*/
+static int l_mobile_cchc(lua_State *L) {
+    if (!apdu_valid_index(L)) return apdu_invalid_argument(L);
+    uint8_t channel = apdu_check_channel(L, 2);
+    if (!channel) return apdu_invalid_argument(L);
+    return luat_mobile_apdu_lua_submit(L, LUAT_MOBILE_APDU_CCHC, channel, NULL, 0);
+}
+#endif
+
 /**
 设置RRC自动释放时间间隔，当开启时后，遇到极弱信号+频繁数据操作可能会引起网络严重故障，因此需要额外设置自动重启协议栈
 @api mobile.rtime(time, auto_reset_stack, data_first, idle_time)
@@ -1558,10 +1658,10 @@ static int l_mobile_print_apn_table(lua_State* L) {
 #include "rotable2.h"
 static const rotable_Reg_t reg_mobile[] = {
 #ifdef LUAT_USE_MOBILE_APDU
-    {"csim", ROREG_FUNC(luat_mobile_apdu_lua_csim)},
-    {"ccho", ROREG_FUNC(luat_mobile_apdu_lua_ccho)},
-    {"cgla", ROREG_FUNC(luat_mobile_apdu_lua_cgla)},
-    {"cchc", ROREG_FUNC(luat_mobile_apdu_lua_cchc)},
+    {"csim", ROREG_FUNC(l_mobile_csim)},
+    {"ccho", ROREG_FUNC(l_mobile_ccho)},
+    {"cgla", ROREG_FUNC(l_mobile_cgla)},
+    {"cchc", ROREG_FUNC(l_mobile_cchc)},
     {"APDU_ERR_INVALID", ROREG_INT(LUAT_MOBILE_APDU_ERR_INVALID)},
     {"APDU_ERR_BUSY", ROREG_INT(LUAT_MOBILE_APDU_ERR_BUSY)},
     {"APDU_ERR_LUA_STATE", ROREG_INT(LUAT_MOBILE_APDU_ERR_LUA_STATE)},

@@ -122,6 +122,9 @@ local use_utest = env_enabled("LUAT_USE_UTEST")
 if env_enabled("LUAT_USE_CRYPTO_ASYNC") then
     add_defines("LUAT_USE_CRYPTO_ASYNC=1")
 end
+if env_enabled("LUAT_USE_MOBILE_APDU_ASYNC") then
+    add_defines("LUAT_USE_MOBILE_APDU_ASYNC=1")
+end
 local use_mgba = env_enabled("LUAT_USE_MGBA")
 
 if use_gui then

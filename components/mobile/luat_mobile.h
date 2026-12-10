@@ -154,6 +154,43 @@ uint8_t luat_mobile_get_sim_ready(int id);
  */
 void luat_mobile_set_sim_detect_sim0_first(void);
 
+#ifdef LUAT_USE_MOBILE_APDU_ASYNC
+#define LUAT_MOBILE_APDU_MAX_HEX_LEN 520
+#define LUAT_MOBILE_APDU_MAX_AID_HEX_LEN 32
+#define LUAT_MOBILE_APDU_RSP_BUF_SIZE 4097
+
+#define LUAT_MOBILE_APDU_ERR_FAILED (-1)
+#define LUAT_MOBILE_APDU_ERR_INVALID (-2)
+#define LUAT_MOBILE_APDU_ERR_BUSY (-3)
+#define LUAT_MOBILE_APDU_ERR_SIM_NOT_READY (-8)
+
+typedef enum {
+    LUAT_MOBILE_APDU_CSIM,
+    LUAT_MOBILE_APDU_CCHO,
+    LUAT_MOBILE_APDU_CGLA,
+    LUAT_MOBILE_APDU_CCHC
+} luat_mobile_apdu_op_t;
+
+typedef struct {
+    int status;            /* 0 on success, otherwise LUAT_MOBILE_APDU_ERR_*. */
+    uint16_t response_len; /* HEX characters written for a successful CSIM or CGLA. */
+    uint8_t channel;       /* Channel number returned by a successful CCHO. */
+} luat_mobile_apdu_result_t;
+
+typedef void (*luat_mobile_apdu_done_t)(lua_State *L, void *context,
+                                      const luat_mobile_apdu_result_t *result);
+
+/* Returns 0 on acceptance or LUAT_MOBILE_APDU_ERR_* on submission failure.
+ * On acceptance, keep input and response valid until done is called once on
+ * the Lua thread. The result pointer is valid for the duration of that call.
+ * APDU data is HEX, and lengths exclude any NUL terminator. */
+int luat_mobile_apdu_submit(luat_mobile_apdu_op_t op, uint8_t channel,
+                            const char *input, uint16_t input_len,
+                            char *response, uint16_t response_capacity,
+                            luat_mobile_apdu_done_t done, void *context);
+#endif
+
+
 /**
  * @brief 设置默认PDN激活时是否要IPV6网络，现在默认情况下不开
  * @param onoff 1开 0关

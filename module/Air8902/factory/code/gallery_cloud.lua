@@ -2,7 +2,7 @@ local M = {}
 local TAG = "gallery.cloud"
 local CLOUD_EVENT = "AIR8902_AIRCLOUD_BATTERY"
 local AUTH_TIMEOUT_MS = 12000
-local ACK_TIMEOUT_MS = 5000
+local TX_GRACE_MS = 1000
 local excloud
 
 local function send_battery()
@@ -30,7 +30,7 @@ local function send_battery()
     })
     if not ok then return nil, err end
 
-    local authenticated, acknowledged, report_sequence, failure
+    local authenticated, failure
     excloud.on(function(event, data)
         if event == "auth_result" then
             authenticated = data.success
@@ -39,13 +39,6 @@ local function send_battery()
             failure = "AirCloud disconnected"
         elseif event == "connect_result" and not data.success then
             failure = data.error or "AirCloud connection failed"
-        elseif event == "message" and report_sequence and data.header.sequence_num == report_sequence then
-            for _, field in ipairs(data.tlvs) do
-                if field.field == excloud.FIELD_MEANINGS.REPORT_RESPONSE then
-                    acknowledged = true
-                    break
-                end
-            end
         else
             return
         end
@@ -54,12 +47,12 @@ local function send_battery()
 
     local function wait_for(condition, timeout)
         local started = mcu.ticks()
-        while not condition() and not failure do
+        while (not condition or not condition()) and not failure do
             local elapsed = ((mcu.ticks() - started) & 0xFFFFFFFF) * 1000 // mcu.hz()
             if elapsed >= timeout then break end
             sys.waitUntil(CLOUD_EVENT, math.min(500, timeout - elapsed))
         end
-        return condition()
+        return condition and condition()
     end
 
     ok, err = excloud.open()
@@ -69,17 +62,14 @@ local function send_battery()
     end
     if failure then return nil, failure end
 
-    -- send 成功只表示提交给传输层，等同流水号的 18 号上报回执再记录成功。
     ok, err = excloud.send({{
         field_meaning = excloud.FIELD_MEANINGS.BATTERY_LEVEL,
         data_type = excloud.DATA_TYPES.INTEGER,
         value = millivolts,
-    }}, true)
+    }}, false)
     if not ok then return nil, err end
-    report_sequence = excloud.status().sequence_num
-    if not wait_for(function() return acknowledged end, ACK_TIMEOUT_MS) then
-        return nil, failure or "AirCloud battery acknowledgment timeout"
-    end
+    -- 官方发送接口返回后，为异步 TCP 发送留出短暂时间再关闭连接。
+    wait_for(nil, TX_GRACE_MS)
     return millivolts
 end
 
@@ -92,7 +82,7 @@ function M.report_battery()
     if not ok then
         log.warn(TAG, "battery report failed", voltage)
     elseif voltage then
-        log.info(TAG, "battery reported", voltage, "mV")
+        log.info(TAG, "battery report submitted", voltage, "mV")
     elseif err then
         log.warn(TAG, "battery report failed", err)
     end

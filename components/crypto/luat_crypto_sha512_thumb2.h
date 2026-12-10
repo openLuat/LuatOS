@@ -3,7 +3,7 @@
  * Constants follow the expanded message and ring in the same workspace. */
 #ifndef LUAT_CRYPTO_SHA512_THUMB2_H
 #define LUAT_CRYPTO_SHA512_THUMB2_H
-__attribute__((naked, noinline)) static void sha512_digest_rounds(
+LUAT_CRYPTO_THUMB_FUNC __attribute__((naked, noinline)) static void sha512_digest_rounds(
         const uint64_t *prefix __attribute__((unused)),
         uint64_t *schedule __attribute__((unused)),
         uint64_t *digest __attribute__((unused)))

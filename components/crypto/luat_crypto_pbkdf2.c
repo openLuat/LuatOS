@@ -73,12 +73,23 @@ static int pbkdf2_prf(pbkdf2_hmac_t *hmac, const uint8_t *input, size_t length,
 }
 
 
-/* EC718HM's software mbed TLS 2.28 context exposes the eight chaining
- * words after processing the HMAC pad. Other backends use the streaming API. */
-#if defined(LUAT_EC7XX_CSDK) && defined(TYPE_EC718HM) && defined(__ARM_ARCH_7M__) && \
-    defined(__GNUC__) && MBEDTLS_VERSION_MAJOR == 2 && !defined(MBEDTLS_SHA512_ALT)
+/* Only the standard mbed TLS 2 software context exposes the chaining words. */
+#include "luat_crypto_arch.h"
+#if MBEDTLS_VERSION_MAJOR == 2 && !defined(MBEDTLS_SHA512_ALT) && !defined(MBEDTLS_SHA512_PROCESS_ALT) && \
+    (defined(LUAT_CRYPTO_SHA512_ARM32) || defined(LUAT_CRYPTO_SHA512_AARCH64) || \
+     defined(LUAT_CRYPTO_SHA512_RV32) || defined(LUAT_CRYPTO_SHA512_RV64))
 #define PBKDF2_FIXED_SHA512
+typedef struct {
+    uint64_t w[80], ring[8], constants[80], total[8];
+} pbkdf2_fixed_t;
+
+#if defined(LUAT_CRYPTO_SHA512_ARM32)
 #include "luat_crypto_sha512_thumb2.h"
+#elif defined(LUAT_CRYPTO_SHA512_AARCH64)
+#include "luat_crypto_sha512_aarch64.h"
+#else
+#include "luat_crypto_sha512_riscv.h"
+#endif
 
 /* SHA-512 round constants, FIPS 180-4 section 4.2.3. */
 static const uint64_t sha512_k[80] = {
@@ -123,9 +134,7 @@ static const uint64_t sha512_k[80] = {
     UINT64_C(0x4CC5D4BECB3E42B6), UINT64_C(0x597F299CFC657E2A),
     UINT64_C(0x5FCB6FAB3AD6FAEC), UINT64_C(0x6C44198C4A475817),
 };
-typedef struct {
-    uint64_t w[80], ring[8], constants[80], total[8];
-} pbkdf2_fixed_t;
+
 
 #endif
 
@@ -166,7 +175,7 @@ int luat_crypto_pbkdf2_sha512(const uint8_t *pw, size_t plen, const uint8_t *sal
         ret = pbkdf2_prf(&hmac, salt, slen, index, u);
         if (ret != 0) goto cleanup;
 #ifdef PBKDF2_FIXED_SHA512
-        /* EC718HM is little endian. U1 arrives as raw SHA-512 bytes. */
+        /* The selected kernels use little-endian words. U1 arrives as raw SHA-512 bytes. */
         for (unsigned i = 0; i < 8; ++i) {
             uint64_t word;
             memcpy(&word, u + 8 * i, sizeof(word));

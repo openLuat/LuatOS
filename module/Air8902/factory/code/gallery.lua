@@ -1,10 +1,13 @@
 local gallery_fota = require("gallery_fota")
 local gallery_cloud = require("gallery_cloud")
+local epd_color = require("exepd_ist7601")
 
 local TAG = "gallery"
 local NATIVE_WIDTH, NATIVE_HEIGHT = 720, 480
 local FRAME_BYTES = NATIVE_WIDTH * NATIVE_HEIGHT // 2
+local FAST_FRAME_BYTES = 2 * FRAME_BYTES
 local DEFAULT_PICTURE = "/luadb/default_badge.bin"
+local DOWNLOAD_PICTURE = "/ram/gallery_picture.bin"
 local DISPLAYED_KEY = "gallery_has_image"
 local PANEL_POWER = 22
 local PANEL_SIGNALS = {8, 9, 10, 11, 2, 1}
@@ -43,7 +46,7 @@ local function draw(bin)
     gpio.set(PANEL_POWER, 1)
     sys.wait(30)
     local ok, err = pcall(function()
-        device = assert(spi.deviceSetup(0, 8, 0, 0, 8, 2000000, spi.MSB, 1, 0))
+        device = assert(spi.deviceSetup(0, 8, 0, 0, 8, 20000000, spi.MSB, 1, 0))
         panel = assert(epd.open(epd.MODEL_JD7601, {
             port = "device", pin_dc = 10, pin_rst = 2, pin_busy = 1,
         }, device))
@@ -62,16 +65,16 @@ local function draw(bin)
     return ok, (mcu.ticks() - started) * 1000 // mcu.hz()
 end
 
-local function read_default_picture()
-    local file, err = io.open(DEFAULT_PICTURE, "rb")
+local function read_single_picture(path)
+    local file, err = io.open(path, "rb")
     if not file then
-        log.warn(TAG, "open default picture", err)
+        log.warn(TAG, "open picture", path, err)
         return
     end
     local frame = file:read(FRAME_BYTES + 1)
     file:close()
     if not frame or #frame ~= FRAME_BYTES then
-        log.warn(TAG, "invalid default picture", frame and #frame)
+        log.warn(TAG, "invalid single-phase picture", path, frame and #frame)
         return
     end
     return frame
@@ -136,10 +139,10 @@ local function fetch_picture()
         return
     end
 
-    local code, _, body
+    local code
     for attempt = 1, 2 do
-        code, _, body = http.request("GET", PLATFORM_HOST .. uri, nil, nil, {
-            adapter = socket.LWIP_GP, timeout = 15000,
+        code = http.request("GET", PLATFORM_HOST .. uri, nil, nil, {
+            adapter = socket.LWIP_GP, timeout = 15000, dst = DOWNLOAD_PICTURE,
         }).wait()
         log.info(TAG, "powerkey_refresh", code)
         if code ~= -4 and code ~= -8 then break end
@@ -147,10 +150,11 @@ local function fetch_picture()
     end
     if code ~= 200 then return end
 
-    if type(body) == "string" and #body == FRAME_BYTES then
-        return body
+    local size = io.fileSize(DOWNLOAD_PICTURE)
+    if size == FRAME_BYTES or size == FAST_FRAME_BYTES then
+        return size
     end
-    log.warn(TAG, "invalid image", type(body), type(body) == "string" and #body)
+    log.warn(TAG, "invalid image size", size)
 end
 
 sys.taskInit(function()
@@ -168,6 +172,7 @@ sys.taskInit(function()
     local key = gpio.PWR_KEY
     local vbus = gpio.WAKEUP1
     local pressed_at, refresh_requested
+    local pending_key_reports = 0
     local accept_short = powerkey_wake
     local ignore_boot_hold = false
     local last_maintenance_tick
@@ -190,8 +195,11 @@ sys.taskInit(function()
             pressed_at = nil
             if ignore_boot_hold then
                 ignore_boot_hold = false
-            elseif accept_short and held_ms < SHORT_PRESS_LIMIT_MS then
-                refresh_requested = true
+            else
+                pending_key_reports = pending_key_reports + 1
+                if accept_short and held_ms < SHORT_PRESS_LIMIT_MS then
+                    refresh_requested = true
+                end
             end
         end
         return true
@@ -207,6 +215,7 @@ sys.taskInit(function()
         ignore_boot_hold = normal_boot
     elseif powerkey_wake then
         refresh_requested = true
+        pending_key_reports = 1
     end
 
     -- 模组内部的 VBUS 接到 WAKEUP1，休眠期间由插线的上升沿唤醒。
@@ -232,7 +241,7 @@ sys.taskInit(function()
         return math.max(0, MAINTENANCE_INTERVAL_MS - elapsed), false
     end
 
-    local function run_maintenance()
+    local function run_maintenance(already_reported)
         pm.power(pm.WORK_MODE, 0)
         last_maintenance_tick = mcu.ticks()
         if not pm.dtimerStart(MAINTENANCE_TIMER, MAINTENANCE_INTERVAL_MS) then
@@ -242,10 +251,12 @@ sys.taskInit(function()
         log.info(TAG, "watchdog feed pulse sent, check OTA")
         mobile.flymode(0, false)
 
-        local reported = false
+        local reported = already_reported
         local function report_battery()
             if reported then return end
             reported = true
+            -- 到期维护可同时满足一个已排队的按键上报。
+            if pending_key_reports > 0 then pending_key_reports = pending_key_reports - 1 end
             gallery_cloud.report_battery()
         end
 
@@ -274,13 +285,26 @@ sys.taskInit(function()
 
     local function refresh_from_gallery()
         mobile.flymode(0, false)
-        local frame = fetch_picture()
-        if frame then
-            local ok, ms = draw(frame)
-            if ok then
-                remember_picture(true)
-                log.info(TAG, "displayed", ms)
+        local size = fetch_picture()
+        local fast = size == FAST_FRAME_BYTES
+        local frame, ok, ms
+        if size then
+            if fast then
+                local started = mcu.ticks()
+                log.info(TAG, "displaying fast picture", size)
+                local err
+                ok, err = epd_color.showFile(DOWNLOAD_PICTURE, "fast")
+                ms = ((mcu.ticks() - started) & 0xFFFFFFFF) * 1000 // mcu.hz()
+                if not ok then log.error(TAG, "fast display", err) end
+            else
+                frame = read_single_picture(DOWNLOAD_PICTURE)
             end
+        end
+        os.remove(DOWNLOAD_PICTURE)
+        if frame then ok, ms = draw(frame) end
+        if ok then
+            remember_picture(true)
+            log.info(TAG, fast and "displayed fast picture" or "displayed", ms)
         end
     end
 
@@ -292,7 +316,7 @@ sys.taskInit(function()
         end
     end
     if not display_state and (normal_boot or powerkey_wake) then
-        local frame = read_default_picture()
+        local frame = read_single_picture(DEFAULT_PICTURE)
         if frame then
             local ok, ms = draw(frame)
             if ok then
@@ -303,17 +327,39 @@ sys.taskInit(function()
     end
     if normal_boot then request_device_code() end
 
+    local function report_for_key()
+        if pending_key_reports == 0 or maintenance_remaining() == 0 then return end
+        if not socket.adapter(socket.LWIP_GP) then mobile.flymode(0, false) end
+        local ready = wait_for_4g(10)
+        if maintenance_remaining() == 0 then return end
+        pending_key_reports = pending_key_reports - 1
+        if not ready then
+            log.warn(TAG, "powerkey battery report: 4G not ready")
+            return
+        end
+        log.info(TAG, "powerkey press, report battery")
+        gallery_cloud.report_battery()
+        return true
+    end
+
+    local powerkey_reported = false
     while true do
         accept_short = true
         wait_for_release()
         local remaining, wake_timer_active = maintenance_remaining()
+        -- 若上报期间维护恰好到期，本轮维护沿用刚才的上报。
+        local already_reported = powerkey_reported
+        powerkey_reported = false
         if remaining == 0 then
             accept_short = false
-            if run_maintenance() == "rebooting" then return end
-        elseif refresh_requested then
-            refresh_requested = false
+            if run_maintenance(already_reported) == "rebooting" then return end
+        elseif refresh_requested or pending_key_reports > 0 then
             accept_short = false
-            refresh_from_gallery()
+            if refresh_requested then
+                refresh_requested = false
+                refresh_from_gallery()
+            end
+            powerkey_reported = report_for_key()
         else
             local sleep_requested = not usb_connected()
                 and wake_timer_active and remaining > PSM_ENTRY_TIMEOUT_MS

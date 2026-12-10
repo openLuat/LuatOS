@@ -206,6 +206,19 @@ static int _l_audio_handler(lua_State *L, void* ptr) {
                 lua_call(L, 3, 0);
             }
         }
+    } else {
+        if (LUAT_AUDIO_DEVICE_EVENT_RX_DATA == u_data.u8[1]) {
+            if (_l_audio.cb_ref) {
+                lua_geti(L, LUA_REGISTRYINDEX, _l_audio.cb_ref);
+                if (lua_isfunction(L, -1)) {
+                    lua_pushinteger(L, u_data.u8[2]);
+                    lua_pushinteger(L, u_data.u8[1]);
+                    lua_pushlstring(L, msg->ptr, msg->arg2);
+                    luat_heap_free(msg->ptr);
+                    lua_call(L, 3, 0);
+                }
+            }       
+        }
     }
 
     lua_pushinteger(L, 0);
@@ -237,6 +250,23 @@ static void _l_audio_request_callback(uint32_t event, uint8_t *data, uint32_t pa
 	luat_msgbus_put(&msg, 0);
 }
 
+void luat_audio_driver_device_data_callback(luat_audio_driver_probe_t probe, uint8_t *rx_data, uint32_t len)
+{
+    rtos_msg_t msg;
+    luat_data_union_t u_data;
+    u_data.u8[0] = 0xff;
+    u_data.u8[1] = LUAT_AUDIO_DEVICE_EVENT_RX_DATA;
+    u_data.u8[2] = probe.rx_bus_type;
+	u_data.u8[3] = probe.rx_bus_id;
+	msg.handler = _l_audio_handler;
+	msg.ptr = luat_heap_malloc(len);
+	msg.arg1 = LUAT_AUDIO_DEVICE_EVENT_RX_DATA;
+	msg.arg2 = len;
+    if (msg.ptr) {
+        memcpy(msg.ptr, rx_data, len);
+        luat_msgbus_put(&msg, 0);
+    }
+}
 /*
 播放N个文件。考虑到读SD卡速度比较慢而拖累luavm进程的速度，所以尽量使用本API
 @api audio_v2.play(path, err_stop, priority, driver_probe_id, codec_id)
@@ -1527,15 +1557,17 @@ audio_v2.on(function(request_index, event, param)
     log.info(request_index, event, param)
 end)
 --回调函数参数说明
----@param int 请求索引
+---@param int 请求索引，如果是外部设备非音频数据消息，则为外部设备类型
 ---@param int 事件类型, 见audio_v2.REQUEST_xxx常量
----@param int 附加参数, 根据事件类型不同, 有不同的含义, 有如下组合
+---@param int or string 附加参数, 根据事件类型不同, 有不同的含义, 有如下组合
 event和param可能出现的值
   audio_v2.REQUEST_START 	开始处理请求, param无意义
   audio_v2.REQUEST_NEED_NEW_DATA 	需要新的数据, param无意义
-  audio_v2.REQUEST_GET_NEW_DATA 	获取到新数据, param为本次回调获取到的驱动数据大小
+  audio_v2.REQUEST_GET_NEW_DATA 	获取到新数据, param为本次回调获取到的驱动数据大小 int
   audio_v2.REQUEST_DECODE_DONE 	    请求处理完成, param无意义
   audio_v2.REQUEST_END 	请求块处理完成, param无意义
+  audio_v2.EXT_SRC_DONE 第三方音频源处理完成, param无意义
+  audio_v2.DEVICE_DATA  外部设备音频数据, param为string
 */
 static int l_audio_on(lua_State *L) {
 	if (_l_audio.cb_ref != 0) {
@@ -1702,6 +1734,8 @@ static const rotable_Reg_t reg_audio_v2[] =
     { "REQUEST_END",			ROREG_INT(LUAT_AUDIO_REQUEST_EVENT_END)},
     //@const EXT_SRC_DONE number audio_v2.on回调函数传入消息值，表示外部音频源处理完成
     { "EXT_SRC_DONE",			ROREG_INT(LUAT_AUDIO_REQUEST_EVENT_EXTERNAL_SOURCE_DECODE_DONE)},
+    //@const DEVICE_DATA number audio_v2.on回调函数传入消息值，表示外部设备传入非音频数据，例如air1103的唤醒词
+    { "DEVICE_DATA",			ROREG_INT(LUAT_AUDIO_DEVICE_EVENT_RX_DATA)},    
     //@const DRIVER_TYPE_NONE number 驱动类型无
     { "DRIVER_TYPE_NONE",			ROREG_INT(LUAT_AUDIO_DRIVER_TYPE_NONE)},
     //@const DRIVER_TYPE_I2S number 驱动类型I2S

@@ -53,6 +53,7 @@ enum {
 
     LUAT_AUDIO_DRIVER_EVENT_TX_ONE_BLOCK_DONE = 0,     /**< 播放1个block完成事件 */
     LUAT_AUDIO_DRIVER_EVENT_RX_ONE_BLOCK_DONE,         /**< 录音1个block完成事件 */
+    LUAT_AUDIO_DRIVER_EVENT_DEVICE_DATA,
 
     LUAT_AUDIO_DRIVER_STATE_IDLE = 0,      /**< 空闲状态 */
     LUAT_AUDIO_DRIVER_STATE_INITED,        /**< 初始化状态 */
@@ -100,6 +101,7 @@ enum {
     LUAT_AUDIO_REQUEST_EVENT_DECODE_DONE,             /**< 解码完成 */
     LUAT_AUDIO_REQUEST_EVENT_END,                     /**< 请求结束 */
     LUAT_AUDIO_REQUEST_EVENT_EXTERNAL_SOURCE_DECODE_DONE,         /**< 外部源解码完成 */
+    LUAT_AUDIO_DEVICE_EVENT_RX_DATA = 128,
     LUAT_AUDIO_REQUEST_EVENT_MAX = 255,
 
     LUAT_AUDIO_DRIVER_PARAM_TX_MAX_LEN = 0,     /**< 播放最大缓存长度参数 */

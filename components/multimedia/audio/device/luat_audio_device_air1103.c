@@ -70,7 +70,7 @@ static int _air1103_packet_tx_frame(luat_audio_device_air1103_private_data_t *ai
 
 static LUAT_RT_RET_TYPE _air1103_rx_check_timeout(LUAT_RT_CB_PARAM)
 {
-    LLOGD("!!!");
+    LLOGD("rx no data");
     struct luat_audio_driver_ctrl *ctrl = (struct luat_audio_driver_ctrl *)param;
     luat_audio_device_air1103_private_data_t *air1103 = (luat_audio_device_air1103_private_data_t *)ctrl->driver_data;
     uint8_t cmd[2] = {0x02, 0x05};

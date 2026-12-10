@@ -121,11 +121,9 @@ enum dsi_mode {
     DSI_MOD_VID_EVENT        = (1 << 1),
     DSI_MOD_VID_BURST        = (1 << 2),
     DSI_MOD_CMD_MODE         = (1 << 3),
+    /* Host 在面板复位及初始化命令期间让时钟线保持 LP-11，视频启动时再切 HS。 */
     DSI_CLOCK_NON_CONTINUOUS = (1 << 4),
 };
-
-/* Host 在面板复位及初始化命令期间让时钟线保持 LP-11，视频启动时再切 HS。 */
-#define LUAT_DSI_INIT_LP11 (1u << 5)
 
 /*DSI数据格式*/
 enum dsi_format {

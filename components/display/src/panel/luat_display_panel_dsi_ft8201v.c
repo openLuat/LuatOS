@@ -285,7 +285,7 @@ static struct luat_display_panel_funcs panel_funcs = {
 };
 
 static struct panel_dsi ft8201v_link = {
-    .mode = DSI_MOD_VID_PULSE | LUAT_DSI_INIT_LP11,
+    .mode = DSI_MOD_VID_PULSE | DSI_CLOCK_NON_CONTINUOUS,
     .format = DSI_FMT_RGB888,
     .lane_num = 4,
 };

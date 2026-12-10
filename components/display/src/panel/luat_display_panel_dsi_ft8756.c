@@ -4,6 +4,10 @@
  * 复位、背光、电源控制由调用方负责，本文件不引用任何平台符号。
  * 面板实例注册在面板查找表（panels[] 与 binding 的 panel_regs[]）中，
  * 调用方通过连接器类型或面板名查找后使用。
+ *
+ * 注意：本面板与 FT8756 触摸共用一颗 in-cell IC，panel_init() 的 DCS 序列会
+ * 一并重启触摸引擎。调用方必须先 tp.init 再 display.init，否则首个触点会
+ * 延迟约 5 秒。详见 components/display/AGENTS.md「经验教训」。
  */
 #include "luat_base.h"
 #include "luat_display_panel_comm.h"

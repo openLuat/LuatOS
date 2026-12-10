@@ -166,6 +166,12 @@ if (pfb_h == 0) {
 - 不要用 `buf == NULL` 判断有没有第二块 buffer；应判断 `fb_count >= 2` 或 `draw_buf.count`。
 - `draw_buf.height` 是单块 buffer 的高度，不是两块 buffer 加起来的总高度。
 
+### In-cell 面板：触摸初始化必须先于面板初始化
+- M-05120M40I（FT8756）这类 in-cell 模组，触摸 IC 与显示驱动是同一颗芯片。`panel_init()` 发出的 DCS 序列（0x11/0x29 及屏厂初始化段）会把触摸引擎一起复位，触摸固件需要重新启动约 5 s。
+- 现象：界面瞬间点亮，但上电后约 4～5 s 内 INT 一直为高，触摸才响应。
+- 正确顺序：先 `tp.init("ft8756", ...)` 完成 I2C 探测和初始化序列，再 `display.init(...)`。
+- 与伽马、复位时序、轮询方式无关：屏蔽伽马、复位后先读一次 I2C、无条件轮询均实测无改善，只有调换顺序有效。参考 `src/panel/luat_display_panel_dsi_ft8756.c` 与 `components/tp/luat_tp_ft8756.c`。
+
 ## ANTI-PATTERNS
 
 - ❌ 不要把 Panel 逻辑和 Interface 逻辑混在一个文件里

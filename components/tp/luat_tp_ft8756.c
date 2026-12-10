@@ -1,3 +1,7 @@
+/* FT8756 是 in-cell 触摸 IC，与面板驱动共用一颗芯片。
+ * 面板的 DCS 初始化会重启触摸引擎，因此必须在本面板 display.init 之前调用 tp.init，
+ * 否则首个触点会延迟约 5 秒。详见 components/display/AGENTS.md「经验教训」。 */
+
 #include "luat_base.h"
 
 #if !defined(LUAT_USE_TP_PC) && !defined(LUAT_USE_TP_TINY) && !defined(TYPE_EC718PM) && !defined(TYPE_EC718HM)

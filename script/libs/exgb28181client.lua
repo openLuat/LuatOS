@@ -2173,6 +2173,9 @@ function M.flush_session(sess)
 
     -- **先收事件再泵**：TCP 建链完成才允许发，而那是异步到的
     poll_stream(sess)
+    -- C 侧 pacer 已接管发送节奏时，Lua 再泵一次既无意义，又会和视频/
+    -- 麦克风任务抢 Lua VM（实测会把 mic 泵饿到 ~1 次唤醒/秒）
+    if sess.pacer_on then return 0 end
     return gb.stream_pump(sess.stream, now_ms())
 end
 

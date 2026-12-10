@@ -137,6 +137,10 @@ CHECK_FILL_BLANK:
 	}
 }
 
+LUAT_WEAK void luat_audio_driver_device_data_callback(luat_audio_driver_probe_t probe, uint8_t *rx_data, uint32_t len) {
+	
+}
+
 LUAT_WEAK __LUAT_C_CODE_IN_ISR__ void luat_audio_driver_event_callback(uint32_t event, uint8_t *rx_data, uint32_t param, struct luat_audio_driver_ctrl *ctrl)
 {
 
@@ -178,6 +182,9 @@ LUAT_WEAK __LUAT_C_CODE_IN_ISR__ void luat_audio_driver_event_callback(uint32_t 
 		if (ctrl->opts->support_full_loop) {
 			_audio_play_next_block(ctrl);
 		}
+		break;
+	case LUAT_AUDIO_DRIVER_EVENT_DEVICE_DATA:
+		luat_audio_driver_device_data_callback(ctrl->probe, rx_data, param);
 		break;
 	default:
 		break;

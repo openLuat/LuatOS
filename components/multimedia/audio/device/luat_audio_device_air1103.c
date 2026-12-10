@@ -327,6 +327,8 @@ static void _air1103_task(void *param)
                                     } else {
                                         if ((air1103->rx_frame_buff[4] == 0x20) && (air1103->rx_frame_buff[5] == 0x80) && (len >= 512)) {
                                             luat_audio_driver_event_callback(LUAT_AUDIO_DRIVER_EVENT_RX_ONE_BLOCK_DONE, &air1103->rx_frame_buff[6], len, air1103->ctrl);
+                                        } else if ((air1103->rx_frame_buff[4] == 0x01) && (air1103->rx_frame_buff[5] == 0x80)) {
+                                            luat_audio_driver_event_callback(LUAT_AUDIO_DRIVER_EVENT_DEVICE_DATA, &air1103->rx_frame_buff[6], len, air1103->ctrl);
                                         }
                                         air1103->rx_frame_len -= (len + 7);
                                         if (air1103->rx_frame_len) memmove(air1103->rx_frame_buff, air1103->rx_frame_buff + len + 7, air1103->rx_frame_len);

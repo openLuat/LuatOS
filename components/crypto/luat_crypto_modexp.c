@@ -55,6 +55,25 @@ static inline uint32_t dot_four_rv32(uint32_t c0, uint32_t v0, uint32_t c1, uint
             : "r"(c0), "r"(v0), "r"(c1), "r"(v1), "r"(c2), "r"(v2), "r"(c3), "r"(v3));
     return first;
 }
+#elif defined(LUAT_CRYPTO_MODEXP_RV64)
+/* The high word of (a << 32 | b) * (y << 32 | x) is ax + by.
+ * When adding two packed products their low words sum to less than 2^31,
+ * so no carry contaminates the four-term dot product in the high word. */
+static inline uint64_t pack_digits(uint32_t high, uint32_t low)
+{
+    return ((uint64_t)high << 32) | low;
+}
+
+static inline uint32_t dot_four(uint64_t c01, uint64_t v01, uint64_t c23, uint64_t v23)
+{
+    uint64_t product;
+    uint64_t partial;
+    __asm__("mul %0, %2, %3\n"
+            "mul %1, %4, %5\n"
+            "add %0, %0, %1"
+            : "=&r"(product), "=&r"(partial) : "r"(c01), "r"(v01), "r"(c23), "r"(v23));
+    return (uint32_t)(product >> 32);
+}
 #endif
 
 /* low and out are distinct. The unreduced value is below twice modulus. */
@@ -129,6 +148,15 @@ static LUAT_CRYPTO_THUMB_FUNC void montgomery_mul(uint16_t *out, const uint16_t 
                 : [a0] "r"(a0), [a1] "r"(a1), [f0] "r"(f0), [f1] "r"(f1)
                 : "cc", "memory");
         }
+#elif defined(LUAT_CRYPTO_MODEXP_RV64)
+        uint64_t factor0 = pack_digits(a0, f0);
+        uint64_t factor1 = pack_digits(a1, f1);
+        for (size_t j = 2; j < count; ++j) {
+            uint64_t digits = pack_digits(modulus[j], b[j]);
+            uint32_t sum = tmp[j] + carry + (uint32_t)((digits * factor0) >> 32);
+            tmp[j - 2] = (uint16_t)(sum & LIMB_MASK);
+            carry = (sum >> LIMB_BITS) + (uint32_t)((digits * factor1) >> 32);
+        }
 #else
         for (size_t j = 2; j < count; ++j) {
             uint32_t bj = b[j];
@@ -157,7 +185,9 @@ static LUAT_CRYPTO_THUMB_FUNC uint32_t add_four_rows(uint16_t *t, const uint16_t
 {
     uint32_t c0 = coeff[0], c1 = coeff[1], c2 = coeff[2], c3 = coeff[3];
     uint32_t v1 = y[-3], v2 = y[-2], v3 = y[-1];
+#if !defined(LUAT_CRYPTO_MODEXP_RV64)
     uint32_t v0, sum;
+#endif
 #if defined(LUAT_CRYPTO_MODEXP_ARM32)
     size_t groups = len / 4;
     uint32_t low;
@@ -190,6 +220,17 @@ static LUAT_CRYPTO_THUMB_FUNC uint32_t add_four_rows(uint16_t *t, const uint16_t
 #undef OLD_LOW
 #undef OLD_HIGH
 #undef LUAT_MONT_SQUARE_COL
+    }
+#elif defined(LUAT_CRYPTO_MODEXP_RV64)
+    uint64_t c01 = pack_digits(c0, c1), c23 = pack_digits(c2, c3);
+    uint64_t older = pack_digits(v1, v2), previous = pack_digits(v2, v3);
+    for (size_t j = 0; j < len; ++j) {
+        uint64_t newest = (previous << 32) | y[j];
+        uint32_t value = t[j] + carry + dot_four(c01, newest, c23, older);
+        t[j] = (uint16_t)(value & LIMB_MASK);
+        carry = value >> LIMB_BITS;
+        older = previous;
+        previous = newest;
     }
 #elif defined(LUAT_CRYPTO_MODEXP_RV32)
     /* Rotate register roles after each column. len is a multiple of four. */

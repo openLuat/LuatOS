@@ -21,6 +21,11 @@
 #if defined(__riscv_mul) || defined(__riscv_zmmul)
 #define LUAT_CRYPTO_MODEXP_RV32 1
 #endif
+#elif __riscv_xlen == 64 && __SIZEOF_POINTER__ == 8
+#define LUAT_CRYPTO_SHA512_RV64 1
+#if defined(__riscv_mul) || defined(__riscv_zmmul)
+#define LUAT_CRYPTO_MODEXP_RV64 1
+#endif
 #endif
 #endif
 #endif

@@ -1,4 +1,5 @@
-/* RV32I and RV64I use immediate shifts and OR for SHA-512 rotations. */
+/* SHA-512 uses native rotations on RV64 with Zbb/Zbkb. RV32I and RV64I
+ * use immediate shifts and OR, with no optional ISA extension required. */
 #ifndef LUAT_CRYPTO_SHA512_RISCV_H
 #define LUAT_CRYPTO_SHA512_RISCV_H
 
@@ -23,6 +24,15 @@
         return ((uint64_t)high << 32) | low;                                    \
     }
 #elif __riscv_xlen == 64
+#if defined(__riscv_zbb) || defined(__riscv_zbkb)
+#define LUAT_SHA512_ROR(n)                                                     \
+    static inline uint64_t sha512_ror##n(uint64_t x)                           \
+    {                                                                          \
+        uint64_t r;                                                            \
+        __asm__("rori %0, %1, %2" : "=r"(r) : "r"(x), "i"(n));                 \
+        return r;                                                              \
+    }
+#else
 #define LUAT_SHA512_ROR(n)                                                     \
     static inline uint64_t sha512_ror##n(uint64_t x)                           \
     {                                                                          \
@@ -33,6 +43,7 @@
                 : "=&r"(right), "=&r"(left) : "r"(x), "i"(n), "i"(64 - (n)));  \
         return right;                                                          \
     }
+#endif
 #else
 #error Unsupported RISC-V XLEN
 #endif

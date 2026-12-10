@@ -19,6 +19,7 @@ enum {
 typedef struct {
 	luat_audio_driver_ctrl_t *ctrl;
     luat_rtos_timer_t tx_timer;
+    luat_rtos_timer_t rx_check_timer;
     luat_rtos_mutex_t tx_locker;
     union {
         uint8_t *tx_data_byte;
@@ -35,6 +36,7 @@ typedef struct {
     uint8_t is_tx_half_done:1;
     uint8_t rx_enable:1;
     uint8_t tx_enable:1;
+    uint8_t inited:1;
 } luat_audio_device_air1103_private_data_t;
 
 static luat_audio_device_air1103_private_data_t *_air1103_data_table[AIR1103_MAX_NUMS];
@@ -66,6 +68,18 @@ static int _air1103_packet_tx_frame(luat_audio_device_air1103_private_data_t *ai
     return ret;
 }
 
+static LUAT_RT_RET_TYPE _air1103_rx_check_timeout(LUAT_RT_CB_PARAM)
+{
+    LLOGD("rx no data");
+    struct luat_audio_driver_ctrl *ctrl = (struct luat_audio_driver_ctrl *)param;
+    luat_audio_device_air1103_private_data_t *air1103 = (luat_audio_device_air1103_private_data_t *)ctrl->driver_data;
+    uint8_t cmd[2] = {0x02, 0x05};
+    uint8_t temp[1] = {0x00};
+    _air1103_packet_tx_frame(air1103, 1, cmd, temp);
+    luat_start_rtos_timer(air1103->rx_check_timer, 3000, 0);
+}
+
+
 static int _air1103_init(struct luat_audio_driver_ctrl *ctrl)
 {
     // luat_uart_t uart = {
@@ -78,8 +92,13 @@ static int _air1103_init(struct luat_audio_driver_ctrl *ctrl)
     // };
 	luat_audio_device_air1103_private_data_t *air1103 = (luat_audio_device_air1103_private_data_t *)ctrl->driver_data;
 	air1103->ctrl = ctrl;
-    luat_rtos_timer_create(&air1103->tx_timer);
-    luat_rtos_mutex_create(&air1103->tx_locker);
+    if (!air1103->inited) {
+        luat_rtos_timer_create(&air1103->tx_timer);
+        air1103->rx_check_timer = luat_create_rtos_timer(_air1103_rx_check_timeout, ctrl, NULL);
+        luat_rtos_mutex_create(&air1103->tx_locker);
+        air1103->inited = 1;
+    }
+
     // uart.id = private_data->bus_id;
 	// return luat_uart_setup(&uart);
     return LUAT_ERROR_NONE;
@@ -112,6 +131,9 @@ static void _air1103_uart_recv_callback(int uart_id, uint32_t data_len)
     if (data_len > 0) {
         for (uint32_t i = 0; i < AIR1103_MAX_NUMS; i++) {
             if (_air1103_data_table[i] && (_air1103_data_table[i]->bus_id == uart_id)) {
+                if (_air1103_data_table[i]->rx_enable) {
+                    luat_start_rtos_timer(_air1103_data_table[i]->rx_check_timer, 20, 1);
+                }
                 luat_rtos_event_send(_air1103_task_handle, AIR1103_EVENT_RX_DATA, uart_id, (uint32_t)_air1103_data_table[i], 0, 0);
                 return;
             }
@@ -226,6 +248,7 @@ static int _air1103_rx_loop(struct luat_audio_driver_ctrl *ctrl, uint32_t **reco
     air1103->rx_frame_len = 0;
     air1103->rx_enable = 1;
     luat_rtos_exit_critical(cr);
+    luat_start_rtos_timer(air1103->rx_check_timer, 40, 0);
     return LUAT_ERROR_NONE;
 }
 
@@ -235,6 +258,7 @@ static void _air1103_stop(struct luat_audio_driver_ctrl *ctrl)
         luat_audio_device_air1103_private_data_t *air1103 = (luat_audio_device_air1103_private_data_t *)ctrl->driver_data;
         air1103->tx_enable = 0;
         luat_rtos_timer_stop(air1103->tx_timer);
+        luat_rtos_timer_stop(air1103->rx_check_timer);
         uint32_t cr = luat_rtos_entry_critical();
         air1103->rx_enable = 0;
         luat_rtos_exit_critical(cr);
@@ -304,7 +328,7 @@ static void _air1103_task(void *param)
                     data_len = luat_uart_read(uart_id, air1103->rx_frame_buff + air1103->rx_frame_len, 519);
                     air1103->rx_frame_len += data_len;
                     need_more_data = 0;
-                    //LLOGD("test rx %d/%d", data_len, air1103->rx_frame_len);
+                    // LLOGD("test rx %d/%d", data_len, air1103->rx_frame_len);
                     do {
                         if (air1103->rx_frame_len < 7) {
                             need_more_data = 1;
@@ -325,16 +349,16 @@ static void _air1103_task(void *param)
                                         air1103->rx_frame_len--; //重新开始找0x55,0xAA
                                         memmove(air1103->rx_frame_buff, air1103->rx_frame_buff + 1, air1103->rx_frame_len);
                                     } else {
-                                        if ((air1103->rx_frame_buff[4] == 0x20) && (air1103->rx_frame_buff[5] == 0x80) && (len >= 512)) {
+                                        if ((air1103->rx_frame_buff[4] == 0x20) && (air1103->rx_frame_buff[5] == 0x80)) {
                                             luat_audio_driver_event_callback(LUAT_AUDIO_DRIVER_EVENT_RX_ONE_BLOCK_DONE, &air1103->rx_frame_buff[6], len, air1103->ctrl);
-                                        } else if ((air1103->rx_frame_buff[4] == 0x01) && (air1103->rx_frame_buff[5] == 0x80)) {
+                                        } else {
                                             luat_audio_driver_event_callback(LUAT_AUDIO_DRIVER_EVENT_DEVICE_DATA, &air1103->rx_frame_buff[6], len, air1103->ctrl);
                                         }
                                         air1103->rx_frame_len -= (len + 7);
                                         if (air1103->rx_frame_len) memmove(air1103->rx_frame_buff, air1103->rx_frame_buff + len + 7, air1103->rx_frame_len);
                                     }
                                 } else {
-                                    // LLOGD("air1103 rx frame need more data %u/%u", air1103->rx_frame_len, (len + 7));
+                                    // LLOGD("air1103 rx frame need more data %u/%u %x,%x", air1103->rx_frame_len, (len + 7), air1103->rx_frame_buff[4], air1103->rx_frame_buff[5]);
                                     need_more_data = 1;
                                 }
                             }

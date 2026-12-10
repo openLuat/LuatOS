@@ -78,6 +78,10 @@ static int pbkdf2_prf(pbkdf2_hmac_t *hmac, const uint8_t *input, size_t length,
 #if MBEDTLS_VERSION_MAJOR == 2 && !defined(MBEDTLS_SHA512_ALT) && !defined(MBEDTLS_SHA512_PROCESS_ALT) && \
     (defined(LUAT_CRYPTO_SHA512_ARM32))
 #define PBKDF2_FIXED_SHA512
+typedef struct {
+    uint64_t w[80], ring[8], constants[80], total[8];
+} pbkdf2_fixed_t;
+
 #include "luat_crypto_sha512_thumb2.h"
 
 /* SHA-512 round constants, FIPS 180-4 section 4.2.3. */
@@ -123,9 +127,7 @@ static const uint64_t sha512_k[80] = {
     UINT64_C(0x4CC5D4BECB3E42B6), UINT64_C(0x597F299CFC657E2A),
     UINT64_C(0x5FCB6FAB3AD6FAEC), UINT64_C(0x6C44198C4A475817),
 };
-typedef struct {
-    uint64_t w[80], ring[8], constants[80], total[8];
-} pbkdf2_fixed_t;
+
 
 #endif
 

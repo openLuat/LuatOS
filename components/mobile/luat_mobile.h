@@ -159,13 +159,10 @@ void luat_mobile_set_sim_detect_sim0_first(void);
 #define LUAT_MOBILE_APDU_MAX_AID_HEX_LEN 32
 #define LUAT_MOBILE_APDU_RSP_BUF_SIZE 4097
 
+#define LUAT_MOBILE_APDU_ERR_FAILED (-1)
 #define LUAT_MOBILE_APDU_ERR_INVALID (-2)
 #define LUAT_MOBILE_APDU_ERR_BUSY (-3)
-#define LUAT_MOBILE_APDU_ERR_LUA_STATE (-1000)
-#define LUAT_MOBILE_APDU_ERR_WORKER (-1001)
-#define LUAT_MOBILE_APDU_ERR_RESPONSE (-1002)
-#define LUAT_MOBILE_APDU_ERR_NO_MEM (-13)
-#define LUAT_MOBILE_APDU_ERR_SIM_CONFIG (-1004)
+#define LUAT_MOBILE_APDU_ERR_SIM_NOT_READY (-8)
 
 typedef enum {
     LUAT_MOBILE_APDU_CSIM,
@@ -174,11 +171,19 @@ typedef enum {
     LUAT_MOBILE_APDU_CCHC
 } luat_mobile_apdu_op_t;
 
-/* On acceptance, input and response remain valid until done is called once
- * on the Lua thread. A nonzero return means no callback will be delivered.
+typedef struct {
+    int status;            /* 0 on success, otherwise LUAT_MOBILE_APDU_ERR_*. */
+    uint16_t response_len; /* HEX characters written for a successful CSIM or CGLA. */
+    uint8_t channel;       /* Channel number returned by a successful CCHO. */
+} luat_mobile_apdu_result_t;
+
+typedef void (*luat_mobile_apdu_done_t)(lua_State *L, void *context,
+                                      const luat_mobile_apdu_result_t *result);
+
+/* Returns 0 on acceptance or LUAT_MOBILE_APDU_ERR_* on submission failure.
+ * On acceptance, keep input and response valid until done is called once on
+ * the Lua thread. The result pointer is valid for the duration of that call.
  * APDU data is HEX, and lengths exclude any NUL terminator. */
-typedef void (*luat_mobile_apdu_done_t)(lua_State *L, void *context, int status,
-                                      uint8_t channel, uint16_t response_len);
 int luat_mobile_apdu_submit(luat_mobile_apdu_op_t op, uint8_t channel,
                             const char *input, uint16_t input_len,
                             char *response, uint16_t response_capacity,

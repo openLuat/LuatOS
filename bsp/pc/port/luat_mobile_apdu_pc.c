@@ -10,6 +10,7 @@
 
 typedef struct {
     luat_mobile_apdu_op_t op;
+    int status;
     uint8_t channel;
     const char *reply;
     char *response;
@@ -22,7 +23,6 @@ typedef struct {
 /* Submission, channel state changes and completion run on the Lua thread. */
 static pc_apdu_request_t pending;
 static bool channel_open;
-static const int channel_error = -5;
 
 static int complete_apdu(lua_State *L, void *arg)
 {
@@ -31,51 +31,49 @@ static int complete_apdu(lua_State *L, void *arg)
     if (request.timer) luat_timer_engine_delete(request.timer);
 
     const char *reply = request.reply;
-    uint16_t response_len = 0;
-    uint8_t channel = request.channel;
-    int status = 0;
-    const bool active_channel = channel == 1 && channel_open;
+    luat_mobile_apdu_result_t result = {.status = request.status};
+    const bool active_channel = request.channel == 1 && channel_open;
 
     switch (request.op) {
     case LUAT_MOBILE_APDU_CSIM:
         break;
     case LUAT_MOBILE_APDU_CCHO:
         if (channel_open) {
-            status = channel_error;
+            result.status = LUAT_MOBILE_APDU_ERR_FAILED;
         } else {
             channel_open = true;
-            channel = 1;
+            result.channel = 1;
         }
         break;
     case LUAT_MOBILE_APDU_CGLA:
         if (active_channel) {
             reply = "617d";
         } else {
-            status = channel_error;
+            result.status = LUAT_MOBILE_APDU_ERR_FAILED;
         }
         break;
     case LUAT_MOBILE_APDU_CCHC:
         if (active_channel) {
             channel_open = false;
         } else {
-            status = channel_error;
+            result.status = LUAT_MOBILE_APDU_ERR_FAILED;
         }
         break;
     default:
-        status = LUAT_MOBILE_APDU_ERR_INVALID;
+        result.status = LUAT_MOBILE_APDU_ERR_INVALID;
         break;
     }
 
     if (reply) {
         size_t len = strlen(reply);
         if (!request.response || len >= request.response_capacity) {
-            status = LUAT_MOBILE_APDU_ERR_RESPONSE;
+            result.status = LUAT_MOBILE_APDU_ERR_FAILED;
         } else {
             memcpy(request.response, reply, len);
-            response_len = (uint16_t)len;
+            result.response_len = (uint16_t)len;
         }
     }
-    request.done(L, request.context, status, channel, response_len);
+    request.done(L, request.context, &result);
     return 0;
 }
 
@@ -106,6 +104,7 @@ int luat_mobile_apdu_submit(luat_mobile_apdu_op_t op, uint8_t channel,
     if (pending.done) return LUAT_MOBILE_APDU_ERR_BUSY;
 
     const char *reply = NULL;
+    int status = 0;
     bool delayed = false;
     if (op == LUAT_MOBILE_APDU_CSIM) {
         reply = "019000";
@@ -117,12 +116,16 @@ int luat_mobile_apdu_submit(luat_mobile_apdu_op_t op, uint8_t channel,
                 reply = "6c7f";
             } else if (memcmp(input, "F0020000", 8) == 0) {
                 reply = "900";
+            } else if (memcmp(input, "F0030000", 8) == 0) {
+                reply = NULL;
+                status = LUAT_MOBILE_APDU_ERR_SIM_NOT_READY;
             }
         }
     }
 
     pending = (pc_apdu_request_t) {
         .op = op,
+        .status = status,
         .channel = channel,
         .reply = reply,
         .response = response,
@@ -142,6 +145,6 @@ int luat_mobile_apdu_submit(luat_mobile_apdu_op_t op, uint8_t channel,
     }
 
     pending.done = NULL;
-    return LUAT_MOBILE_APDU_ERR_WORKER;
+    return LUAT_MOBILE_APDU_ERR_FAILED;
 }
 #endif

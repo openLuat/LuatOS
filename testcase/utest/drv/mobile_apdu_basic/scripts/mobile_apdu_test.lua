@@ -7,9 +7,16 @@ local call_from_main = table.pack(pcall(function()
     return mobile.csim(0, SELECT_MF)
 end))
 
+local function assert_success(result, payload)
+    assert(result.n == 2 and result[1] == true and result[2] == payload)
+end
+
+local function assert_failure(result)
+    assert(result.n == 1 and result[1] == false)
+end
+
 local function assert_invalid(fn, ...)
-    local value, err = fn(...)
-    assert(value == nil and err == mobile.APDU_ERR_INVALID)
+    assert_failure(table.pack(fn(...)))
 end
 
 local function wait_for(predicate)
@@ -26,9 +33,12 @@ function t.test_bindings()
     for _, name in ipairs({"csim", "ccho", "cgla", "cchc"}) do
         assert(type(mobile[name]) == "function", name)
     end
-    assert(mobile.APDU_ERR_INVALID == -2)
-    assert(mobile.APDU_ERR_BUSY == -3)
-    assert(mobile.APDU_ERR_LUA_STATE == -1000)
+    for _, name in ipairs({
+        "FAILED", "INVALID", "BUSY", "SIM_NOT_READY",
+        "LUA_STATE", "WORKER", "RESPONSE", "NO_MEM", "SIM_CONFIG",
+    }) do
+        assert(mobile["APDU_ERR_" .. name] == nil, name)
+    end
 end
 
 function t.test_invalid_arguments()
@@ -46,33 +56,33 @@ function t.test_invalid_arguments()
 end
 
 function t.test_requires_yieldable_context()
-    assert(call_from_main.n == 3 and call_from_main[1], "main-thread call raised a Lua error")
-    assert(call_from_main[2] == nil and call_from_main[3] == mobile.APDU_ERR_LUA_STATE)
+    assert(call_from_main[1], "main-thread call raised a Lua error")
+    assert(call_from_main.n == 2 and call_from_main[2] == false)
 end
 
 function t.test_csim_success_and_status()
-    local response, err = mobile.csim(0, SELECT_MF:lower())
-    assert(response == "019000" and err == nil)
+    assert_success(table.pack(mobile.csim(0, SELECT_MF:lower())), "019000")
     local max_apdu = "00DA0000FF" .. string.rep("aB", 255)
-    response, err = mobile.csim(0, max_apdu)
-    assert(response == "019000" and err == nil)
-    response, err = mobile.csim(0, "F0010000")
-    assert(response == "6C7F" and err == nil)
-    response, err = mobile.csim(0, "F0020000")
-    assert(response == nil and err == mobile.APDU_ERR_RESPONSE)
+    assert_success(table.pack(mobile.csim(0, max_apdu)), "019000")
+    assert_success(table.pack(mobile.csim(0, "F0010000")), "6C7F")
+    assert_failure(table.pack(mobile.csim(0, "F0020000")))
+    assert_failure(table.pack(mobile.csim(0, "F0030000")))
 end
 
 function t.test_logical_channel()
-    local channel, open_err = mobile.ccho(0, AID)
-    assert(channel == 1 and open_err == nil)
-    local old_close, old_err = mobile.cchc(channel)
-    local response, read_err = mobile.cgla(0, channel, SELECT_MF)
-    local closed, close_err = mobile.cchc(0, channel)
-    assert(old_close == nil and old_err == mobile.APDU_ERR_INVALID)
-    assert(response == "617D" and read_err == nil, "invalid CCHC must leave the channel open")
-    assert(closed == true and close_err == nil)
-    local missing_response, missing_err = mobile.cgla(0, channel, SELECT_MF)
-    assert(missing_response == nil and missing_err == -5)
+    local opened = table.pack(mobile.ccho(0, AID))
+    local channel = opened[2]
+    assert(channel == 1)
+    local old_close = table.pack(mobile.cchc(channel))
+    local response = table.pack(mobile.cgla(0, channel, SELECT_MF))
+    local closed = table.pack(mobile.cchc(0, channel))
+
+    assert_success(opened, 1)
+    assert_failure(old_close)
+    assert_success(response, "617D")
+    assert(closed.n == 1 and closed[1] == true)
+    assert_failure(table.pack(mobile.cchc(0, channel)))
+    assert_failure(table.pack(mobile.cgla(0, channel, SELECT_MF)))
 end
 
 function t.test_requires_explicit_index()
@@ -111,39 +121,40 @@ function t.test_async_and_busy()
     local timer = sys.timerLoopStart(function()
         ticks = ticks + 1
     end, 10)
-    local response, err, ticks_at_completion
+    local response, ticks_at_completion
     local co = sys.taskInit(function()
-        response, err = mobile.csim(0, DELAYED_APDU)
+        response = table.pack(mobile.csim(0, DELAYED_APDU))
         ticks_at_completion = ticks
     end)
 
-    local second, second_err = mobile.csim(0, SELECT_MF)
-    local channel, open_err = mobile.ccho(0, AID)
+    local second = table.pack(mobile.csim(0, SELECT_MF))
+    local opened = table.pack(mobile.ccho(0, AID))
     local completed = wait_for(function()
         return coroutine.status(co) == "dead"
     end)
     sys.timerStop(timer)
 
-    assert(second == nil and second_err == mobile.APDU_ERR_BUSY)
-    assert(channel == nil and open_err == mobile.APDU_ERR_BUSY)
-    assert(completed and response == "9000" and err == nil)
+    assert_failure(second)
+    assert_failure(opened)
+    assert(completed)
+    assert_success(response, "9000")
     assert(ticks_at_completion >= 2, "Lua timers did not run while the APDU request was pending")
-    assert(mobile.csim(0, SELECT_MF) == "019000")
+    assert_success(table.pack(mobile.csim(0, SELECT_MF)), "019000")
 end
 
 function t.test_early_resume_leaves_later_wait_alone()
     local topic = "mobile_apdu_test_resume"
-    local first, first_err, received, payload
+    local first, received, payload
     local co = sys.taskInit(function()
-        first, first_err = mobile.csim(0, DELAYED_APDU)
+        first = table.pack(mobile.csim(0, DELAYED_APDU))
         received, payload = sys.waitUntil(topic, 4000)
     end)
     assert(coroutine.resume(co))
 
-    local second, second_err
+    local second
     local completed = wait_for(function()
-        second, second_err = mobile.csim(0, SELECT_MF)
-        return second_err ~= mobile.APDU_ERR_BUSY
+        second = table.pack(mobile.csim(0, SELECT_MF))
+        return second[1] ~= false
     end)
     local woke_before_publish = received ~= nil
     sys.publish(topic, "expected")
@@ -151,8 +162,9 @@ function t.test_early_resume_leaves_later_wait_alone()
         return coroutine.status(co) == "dead"
     end)
 
-    assert(first == nil and first_err == mobile.APDU_ERR_LUA_STATE)
-    assert(completed and second == "019000" and second_err == nil)
+    assert_failure(first)
+    assert(completed)
+    assert_success(second, "019000")
     assert(not woke_before_publish and finished and received and payload == "expected")
 end
 

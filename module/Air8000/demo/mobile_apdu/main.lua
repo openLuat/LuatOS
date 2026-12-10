@@ -6,13 +6,10 @@ local sys = require "sys"
 local SIM_INDEX = 0 -- 双卡单待时固定为 0，访问当前激活的卡。
 local USIM_AID = "A0000000871002" -- USIM AID 前缀，卡片要求完整 AID 时替换此值。
 
--- CSIM 和 CGLA 失败时返回 nil 和接口错误码。拿到卡片响应后，
--- 最后四个十六进制字符是 SW1SW2，9000 表示命令成功。
-local function apdu_data(step, response, err)
-    if not response then
-        log.error("sim", step, "接口错误", err)
-        return nil
-    end
+-- CSIM 和 CGLA 成功时返回 true 和响应 HEX，末四个字符是卡片状态字 SW1SW2。9000 表示命令成功。
+-- 接口失败时只返回 false，原因见固件日志。
+local function apdu_data(step, ok, response)
+    if not ok then return end
     local sw = response:sub(-4)
     if sw ~= "9000" then
         log.error("sim", step, "卡片状态", sw)
@@ -42,12 +39,9 @@ local function read_iccid()
 end
 
 local function read_imsi()
-    -- CCHO 打开逻辑通道并选中 USIM 应用。成功返回通道号，失败返回 nil 和错误码。
-    local channel, err = mobile.ccho(SIM_INDEX, USIM_AID)
-    if not channel then
-        log.error("sim", "CCHO", err)
-        return
-    end
+    -- CCHO 打开逻辑通道并选中 USIM 应用。成功时返回 true 和通道号，失败时返回 false。
+    local opened, channel = mobile.ccho(SIM_INDEX, USIM_AID)
+    if not opened then return end
 
     local data
     if channel > 3 then
@@ -57,11 +51,8 @@ local function read_imsi()
         data = apdu_data("CGLA READ IMSI", mobile.cgla(SIM_INDEX, channel, "00B0000009")) -- 读 9 字节。
     end
 
-    -- 只要打开过通道，读卡失败也要关闭。CCHC 成功返回 true，失败返回 nil 和错误码。
-    local closed, close_err = mobile.cchc(SIM_INDEX, channel)
-    if not closed then
-        log.error("sim", "CCHC", close_err)
-    end
+    -- 只要打开过通道，读卡失败也要关闭。CCHC 成功时只返回 true，失败时返回 false。
+    mobile.cchc(SIM_INDEX, channel)
     if not data then return end
 
     -- 首字节记录有效内容的字节数。交换半字节后去掉身份类型和奇偶标志，再去掉末尾填充 F。

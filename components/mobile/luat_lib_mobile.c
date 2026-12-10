@@ -602,7 +602,6 @@ static int apdu_is_hex(char c) {
 typedef struct {
     uint64_t wait_id;
     luat_mobile_apdu_op_t op;
-    int status;
     uint16_t input_len;
     uint16_t response_len;
     uint8_t channel;
@@ -613,10 +612,29 @@ typedef struct {
 static int apdu_request_busy;
 static char apdu_completion_token;
 
-static int apdu_push_error(lua_State *L, int error) {
-    lua_pushnil(L);
-    lua_pushinteger(L, error);
-    return 2;
+static int apdu_push_failure(lua_State *L, luat_mobile_apdu_op_t op, const char *reason) {
+    static const char *const names[] = {
+        [LUAT_MOBILE_APDU_CSIM] = "CSIM",
+        [LUAT_MOBILE_APDU_CCHO] = "CCHO",
+        [LUAT_MOBILE_APDU_CGLA] = "CGLA",
+        [LUAT_MOBILE_APDU_CCHC] = "CCHC",
+    };
+    LLOGW("%s failed: %s", names[op], reason);
+    lua_pushboolean(L, 0);
+    return 1;
+}
+
+static const char *apdu_status_reason(int status) {
+    switch (status) {
+    case LUAT_MOBILE_APDU_ERR_INVALID:
+        return "invalid request";
+    case LUAT_MOBILE_APDU_ERR_BUSY:
+        return "SIM or request queue busy";
+    case LUAT_MOBILE_APDU_ERR_SIM_NOT_READY:
+        return "SIM not ready";
+    default:
+        return "underlying APDU operation failed";
+    }
 }
 
 static int apdu_has_response(luat_mobile_apdu_op_t op) {
@@ -627,26 +645,24 @@ static char *apdu_response_buffer(mobile_apdu_request_t *req) {
     return req->data + req->input_len + 1;
 }
 
-static int apdu_validate_response(char *response, uint16_t len) {
-    if (len < 4 || len >= LUAT_MOBILE_APDU_RSP_BUF_SIZE || (len & 1)) {
-        return LUAT_MOBILE_APDU_ERR_RESPONSE;
+static const char *apdu_result_error(mobile_apdu_request_t *req, int status) {
+    if (status != 0) return apdu_status_reason(status);
+    if (req->op == LUAT_MOBILE_APDU_CCHO && (req->channel < 1 || req->channel > 19)) {
+        return "invalid logical channel in response";
     }
+    if (!apdu_has_response(req->op)) return NULL;
+
+    uint16_t len = req->response_len;
+    if (len < 4 || len >= LUAT_MOBILE_APDU_RSP_BUF_SIZE || (len & 1)) {
+        return "invalid response length";
+    }
+    char *response = apdu_response_buffer(req);
     for (uint16_t i = 0; i < len; ++i) {
         char c = response[i];
-        if (!apdu_is_hex(c)) return LUAT_MOBILE_APDU_ERR_RESPONSE;
+        if (!apdu_is_hex(c)) return "non-HEX response";
         if (c >= 'a' && c <= 'f') response[i] = (char)(c - 'a' + 'A');
     }
-    return 0;
-}
-
-static void apdu_validate_result(mobile_apdu_request_t *req) {
-    if (req->status != 0) return;
-    if (apdu_has_response(req->op)) {
-        req->status = apdu_validate_response(apdu_response_buffer(req), req->response_len);
-    } else if (req->op == LUAT_MOBILE_APDU_CCHO &&
-               (req->channel < 1 || req->channel > 19)) {
-        req->status = LUAT_MOBILE_APDU_ERR_RESPONSE;
-    }
+    return NULL;
 }
 
 static int apdu_push_result(lua_State *L) {
@@ -661,68 +677,60 @@ static int apdu_push_result(lua_State *L) {
     return 1;
 }
 
-static void apdu_complete_request(lua_State *L, void *context, int status,
-                             uint8_t channel, uint16_t response_len) {
+static void apdu_complete_request(lua_State *L, void *context,
+                                  const luat_mobile_apdu_result_t *result) {
     mobile_apdu_request_t *req = context;
-    req->status = status;
-    req->channel = channel;
-    req->response_len = response_len;
-    apdu_validate_result(req);
-
-    uint64_t wait_id = req->wait_id;
-    int error = req->status;
+    req->channel = result->channel;
+    req->response_len = result->response_len;
+    const char *reason = apdu_result_error(req, result->status);
 
     lua_pushlightuserdata(L, &apdu_completion_token);
-    if (error == 0) {
+    if (!reason) {
         lua_pushcfunction(L, apdu_push_result);
         lua_pushlightuserdata(L, req);
         int lua_status = lua_pcall(L, 1, 1, 0);
         if (lua_status != LUA_OK) {
             lua_pop(L, 1);
-            error = lua_status == LUA_ERRMEM ? LUAT_MOBILE_APDU_ERR_NO_MEM : LUAT_MOBILE_APDU_ERR_WORKER;
+            reason = "could not create Lua result";
         }
     }
+    if (reason) apdu_push_failure(L, req->op, reason);
 
+    uint64_t wait_id = req->wait_id;
     luat_heap_free(req);
     apdu_request_busy = 0;
-
-    /* cwait's Lua argument arrays require a non-nil payload to retain arity. */
-    if (error != 0) lua_pushboolean(L, 0);
-    lua_pushinteger(L, error);
-    luat_cbcwait(L, wait_id, 3);
+    luat_cbcwait(L, wait_id, 2);
 }
 
 static int apdu_finish_wait(lua_State *L, int status, lua_KContext ctx) {
-    (void)ctx;
-    if (status == LUA_ERRMEM) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_NO_MEM);
     if ((status != LUA_OK && status != LUA_YIELD) ||
-        lua_touserdata(L, -3) != &apdu_completion_token || !lua_isinteger(L, -1)) {
+        lua_touserdata(L, -2) != &apdu_completion_token) {
         /* An external resume may wake the task before the transaction completes. */
-        return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_LUA_STATE);
+        return apdu_push_failure(L, (luat_mobile_apdu_op_t)ctx, "wait interrupted");
     }
-    int error = (int)lua_tointeger(L, -1);
-    if (error != 0) return apdu_push_error(L, error);
-    lua_pop(L, 1); /* Status. */
-    lua_pushnil(L);
+    if (!lua_toboolean(L, -1) || ctx == LUAT_MOBILE_APDU_CCHC) return 1;
+
+    lua_pushboolean(L, 1);
+    lua_insert(L, -2);
     return 2;
 }
 
 static int apdu_submit(lua_State *L, luat_mobile_apdu_op_t op, uint8_t channel,
                        const char *input, uint16_t input_len) {
-    if (!lua_isyieldable(L)) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_LUA_STATE);
-    if (apdu_request_busy) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_BUSY);
+    if (!lua_isyieldable(L)) return apdu_push_failure(L, op, "must be called from a yieldable Lua task");
+    if (apdu_request_busy) return apdu_push_failure(L, op, "another APDU request is pending");
     int pub_type = lua_getglobal(L, "sys_pub");
     lua_pop(L, 1);
-    if (pub_type != LUA_TFUNCTION) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_LUA_STATE);
+    if (pub_type != LUA_TFUNCTION) return apdu_push_failure(L, op, "sys library required");
 
     uint64_t wait_id = luat_pushcwait(L);
-    if (!wait_id || lua_getfield(L, -1, "wait") != LUA_TFUNCTION) {
-        return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_LUA_STATE);
+    if (!wait_id || !lua_istable(L, -1) || lua_getfield(L, -1, "wait") != LUA_TFUNCTION) {
+        return apdu_push_failure(L, op, "could not create a sys wait");
     }
 
     uint16_t response_capacity = apdu_has_response(op) ? LUAT_MOBILE_APDU_RSP_BUF_SIZE : 0;
     mobile_apdu_request_t *req = luat_heap_malloc(sizeof(*req) + input_len + 1 + response_capacity);
-    if (!req) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_NO_MEM);
+    if (!req) return apdu_push_failure(L, op, "out of memory");
     *req = (mobile_apdu_request_t){
         .wait_id = wait_id,
         .op = op,
@@ -740,12 +748,12 @@ static int apdu_submit(lua_State *L, luat_mobile_apdu_op_t op, uint8_t channel,
     if (result != 0) {
         apdu_request_busy = 0;
         luat_heap_free(req);
-        return apdu_push_error(L, result);
+        return apdu_push_failure(L, op, apdu_status_reason(result));
     }
 
     /* Completion owns the request independently of the Lua wait. */
-    int status = lua_pcallk(L, 0, 3, 0, 0, apdu_finish_wait);
-    return apdu_finish_wait(L, status, 0);
+    int status = lua_pcallk(L, 0, 2, 0, op, apdu_finish_wait);
+    return apdu_finish_wait(L, status, op);
 }
 
 static const char *apdu_check_hex(lua_State *L, int index, size_t *len, size_t min, size_t max) {
@@ -771,21 +779,22 @@ static int apdu_valid_index(lua_State *L) {
 
 /*
 在当前 SIM 的基本通道上发送 APDU。需加载 sys 并在可挂起的任务中调用。
-四个 APDU 接口一次只处理一个请求，忙时立即返回 nil, mobile.APDU_ERR_BUSY。
+CSIM、CGLA 和 CCHO 成功时返回 true 和操作结果，CCHC 成功时只返回 true。
+四个 APDU 接口失败时只返回 false 并记录原因。一次只处理一个请求。
 等待由底层 SDK 控制。返回保留卡片状态字，不自动处理 61xx 或 6Cxx。
 @api mobile.csim(index, apdu)
 @int 必填的 SIM 接口编号，双卡单待固定为 0。通过 mobile.simid 切换当前激活的物理卡槽
 @string 8 到 520 个 HEX 字符，长度必须为偶数
-@return string 大写响应 HEX（含 SW1SW2），失败返回 nil
-@return int 错误码，成功返回 nil
+@return boolean 接口执行成功返回 true，失败返回 false
+@return string 成功时返回大写响应 HEX（含 SW1SW2）
 @usage
-local resp, err = mobile.csim(0, "00A40004023F00")
+local ok, resp = mobile.csim(0, "00A40004023F00")
 */
 static int l_mobile_csim(lua_State *L) {
-    if (!apdu_valid_index(L)) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_INVALID);
+    if (!apdu_valid_index(L)) return apdu_push_failure(L, LUAT_MOBILE_APDU_CSIM, "SIM index must be integer 0");
     size_t len;
     const char *apdu = apdu_check_hex(L, 2, &len, 8, LUAT_MOBILE_APDU_MAX_HEX_LEN);
-    if (!apdu) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_INVALID);
+    if (!apdu) return apdu_push_failure(L, LUAT_MOBILE_APDU_CSIM, "invalid APDU HEX");
     return apdu_submit(L, LUAT_MOBILE_APDU_CSIM, 0, apdu, (uint16_t)len);
 }
 
@@ -794,14 +803,14 @@ static int l_mobile_csim(lua_State *L) {
 @api mobile.ccho(index, aid)
 @int 必填的 SIM 接口编号，双卡单待固定为 0
 @string 2 到 32 个 HEX 字符，长度必须为偶数
-@return int 逻辑通道号 1 到 19，失败返回 nil
-@return int 错误码，成功返回 nil
+@return boolean 接口执行成功返回 true，失败返回 false
+@return int 成功时返回逻辑通道号 1 到 19
 */
 static int l_mobile_ccho(lua_State *L) {
-    if (!apdu_valid_index(L)) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_INVALID);
+    if (!apdu_valid_index(L)) return apdu_push_failure(L, LUAT_MOBILE_APDU_CCHO, "SIM index must be integer 0");
     size_t len;
     const char *aid = apdu_check_hex(L, 2, &len, 2, LUAT_MOBILE_APDU_MAX_AID_HEX_LEN);
-    if (!aid) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_INVALID);
+    if (!aid) return apdu_push_failure(L, LUAT_MOBILE_APDU_CCHO, "invalid AID HEX");
     return apdu_submit(L, LUAT_MOBILE_APDU_CCHO, 0, aid, (uint16_t)len);
 }
 
@@ -812,16 +821,16 @@ static int l_mobile_ccho(lua_State *L) {
 @int 必填的 SIM 接口编号，双卡单待固定为 0
 @int 逻辑通道号 1 到 19
 @string 8 到 520 个 HEX 字符，长度必须为偶数
-@return string 大写响应 HEX（含 SW1SW2），失败返回 nil
-@return int 错误码，成功返回 nil
+@return boolean 接口执行成功返回 true，失败返回 false
+@return string 成功时返回大写响应 HEX（含 SW1SW2）
 */
 static int l_mobile_cgla(lua_State *L) {
-    if (!apdu_valid_index(L)) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_INVALID);
+    if (!apdu_valid_index(L)) return apdu_push_failure(L, LUAT_MOBILE_APDU_CGLA, "SIM index must be integer 0");
     uint8_t channel = apdu_check_channel(L, 2);
-    if (!channel) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_INVALID);
+    if (!channel) return apdu_push_failure(L, LUAT_MOBILE_APDU_CGLA, "logical channel must be 1 to 19");
     size_t len;
     const char *apdu = apdu_check_hex(L, 3, &len, 8, LUAT_MOBILE_APDU_MAX_HEX_LEN);
-    if (!apdu) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_INVALID);
+    if (!apdu) return apdu_push_failure(L, LUAT_MOBILE_APDU_CGLA, "invalid APDU HEX");
     return apdu_submit(L, LUAT_MOBILE_APDU_CGLA, channel, apdu, (uint16_t)len);
 }
 
@@ -830,13 +839,12 @@ static int l_mobile_cgla(lua_State *L) {
 @api mobile.cchc(index, channel)
 @int 必填的 SIM 接口编号，双卡单待固定为 0
 @int 逻辑通道号 1 到 19
-@return boolean 成功返回 true，失败返回 nil
-@return int 错误码，成功返回 nil
+@return boolean 成功只返回 true，失败只返回 false
 */
 static int l_mobile_cchc(lua_State *L) {
-    if (!apdu_valid_index(L)) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_INVALID);
+    if (!apdu_valid_index(L)) return apdu_push_failure(L, LUAT_MOBILE_APDU_CCHC, "SIM index must be integer 0");
     uint8_t channel = apdu_check_channel(L, 2);
-    if (!channel) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_INVALID);
+    if (!channel) return apdu_push_failure(L, LUAT_MOBILE_APDU_CCHC, "logical channel must be 1 to 19");
     return apdu_submit(L, LUAT_MOBILE_APDU_CCHC, channel, NULL, 0);
 }
 #endif
@@ -1810,13 +1818,6 @@ static const rotable_Reg_t reg_mobile[] = {
     {"ccho", ROREG_FUNC(l_mobile_ccho)},
     {"cgla", ROREG_FUNC(l_mobile_cgla)},
     {"cchc", ROREG_FUNC(l_mobile_cchc)},
-    {"APDU_ERR_INVALID", ROREG_INT(LUAT_MOBILE_APDU_ERR_INVALID)},
-    {"APDU_ERR_BUSY", ROREG_INT(LUAT_MOBILE_APDU_ERR_BUSY)},
-    {"APDU_ERR_LUA_STATE", ROREG_INT(LUAT_MOBILE_APDU_ERR_LUA_STATE)},
-    {"APDU_ERR_WORKER", ROREG_INT(LUAT_MOBILE_APDU_ERR_WORKER)},
-    {"APDU_ERR_RESPONSE", ROREG_INT(LUAT_MOBILE_APDU_ERR_RESPONSE)},
-    {"APDU_ERR_NO_MEM", ROREG_INT(LUAT_MOBILE_APDU_ERR_NO_MEM)},
-    {"APDU_ERR_SIM_CONFIG", ROREG_INT(LUAT_MOBILE_APDU_ERR_SIM_CONFIG)},
 #endif
     {"status",          ROREG_FUNC(l_mobile_status)},
     {"imei",            ROREG_FUNC(l_mobile_imei)},

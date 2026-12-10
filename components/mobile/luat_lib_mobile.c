@@ -26,6 +26,7 @@ log.info("simid", mobile.simid())
 */
 #include "luat_base.h"
 #include "luat_mem.h"
+#include "luat_malloc.h"
 #include "luat_rtos.h"
 #include "luat_msgbus.h"
 
@@ -593,11 +594,158 @@ static int l_mobile_sim_pin(lua_State* L) {
     return 1;
 }
 
-#ifdef LUAT_USE_MOBILE_APDU
-static int apdu_invalid_argument(lua_State *L) {
+#ifdef LUAT_USE_MOBILE_APDU_ASYNC
+static int apdu_is_hex(char c) {
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
+}
+
+typedef struct {
+    uint64_t wait_id;
+    luat_mobile_apdu_op_t op;
+    int status;
+    uint16_t input_len;
+    uint16_t response_len;
+    uint8_t channel;
+    char data[]; /* NUL-terminated input followed by the optional response buffer. */
+} mobile_apdu_request_t;
+
+/* Only the Lua task changes this flag, including in the completion handler. */
+static int apdu_request_busy;
+static char apdu_completion_token;
+
+static int apdu_push_error(lua_State *L, int error) {
     lua_pushnil(L);
-    lua_pushinteger(L, LUAT_MOBILE_APDU_ERR_INVALID);
+    lua_pushinteger(L, error);
     return 2;
+}
+
+static int apdu_has_response(luat_mobile_apdu_op_t op) {
+    return op == LUAT_MOBILE_APDU_CSIM || op == LUAT_MOBILE_APDU_CGLA;
+}
+
+static char *apdu_response_buffer(mobile_apdu_request_t *req) {
+    return req->data + req->input_len + 1;
+}
+
+static int apdu_validate_response(char *response, uint16_t len) {
+    if (len < 4 || len >= LUAT_MOBILE_APDU_RSP_BUF_SIZE || (len & 1)) {
+        return LUAT_MOBILE_APDU_ERR_RESPONSE;
+    }
+    for (uint16_t i = 0; i < len; ++i) {
+        char c = response[i];
+        if (!apdu_is_hex(c)) return LUAT_MOBILE_APDU_ERR_RESPONSE;
+        if (c >= 'a' && c <= 'f') response[i] = (char)(c - 'a' + 'A');
+    }
+    return 0;
+}
+
+static void apdu_validate_result(mobile_apdu_request_t *req) {
+    if (req->status != 0) return;
+    if (apdu_has_response(req->op)) {
+        req->status = apdu_validate_response(apdu_response_buffer(req), req->response_len);
+    } else if (req->op == LUAT_MOBILE_APDU_CCHO &&
+               (req->channel < 1 || req->channel > 19)) {
+        req->status = LUAT_MOBILE_APDU_ERR_RESPONSE;
+    }
+}
+
+static int apdu_push_result(lua_State *L) {
+    mobile_apdu_request_t *req = lua_touserdata(L, 1);
+    if (apdu_has_response(req->op)) {
+        lua_pushlstring(L, apdu_response_buffer(req), req->response_len);
+    } else if (req->op == LUAT_MOBILE_APDU_CCHO) {
+        lua_pushinteger(L, req->channel);
+    } else {
+        lua_pushboolean(L, 1);
+    }
+    return 1;
+}
+
+static void apdu_complete_request(lua_State *L, void *context, int status,
+                             uint8_t channel, uint16_t response_len) {
+    mobile_apdu_request_t *req = context;
+    req->status = status;
+    req->channel = channel;
+    req->response_len = response_len;
+    apdu_validate_result(req);
+
+    uint64_t wait_id = req->wait_id;
+    int error = req->status;
+
+    lua_pushlightuserdata(L, &apdu_completion_token);
+    if (error == 0) {
+        lua_pushcfunction(L, apdu_push_result);
+        lua_pushlightuserdata(L, req);
+        int lua_status = lua_pcall(L, 1, 1, 0);
+        if (lua_status != LUA_OK) {
+            lua_pop(L, 1);
+            error = lua_status == LUA_ERRMEM ? LUAT_MOBILE_APDU_ERR_NO_MEM : LUAT_MOBILE_APDU_ERR_WORKER;
+        }
+    }
+
+    luat_heap_free(req);
+    apdu_request_busy = 0;
+
+    /* cwait's Lua argument arrays require a non-nil payload to retain arity. */
+    if (error != 0) lua_pushboolean(L, 0);
+    lua_pushinteger(L, error);
+    luat_cbcwait(L, wait_id, 3);
+}
+
+static int apdu_finish_wait(lua_State *L, int status, lua_KContext ctx) {
+    (void)ctx;
+    if (status == LUA_ERRMEM) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_NO_MEM);
+    if ((status != LUA_OK && status != LUA_YIELD) ||
+        lua_touserdata(L, -3) != &apdu_completion_token || !lua_isinteger(L, -1)) {
+        /* An external resume may wake the task before the transaction completes. */
+        return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_LUA_STATE);
+    }
+    int error = (int)lua_tointeger(L, -1);
+    if (error != 0) return apdu_push_error(L, error);
+    lua_pop(L, 1); /* Status. */
+    lua_pushnil(L);
+    return 2;
+}
+
+static int apdu_submit(lua_State *L, luat_mobile_apdu_op_t op, uint8_t channel,
+                       const char *input, uint16_t input_len) {
+    if (!lua_isyieldable(L)) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_LUA_STATE);
+    if (apdu_request_busy) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_BUSY);
+    int pub_type = lua_getglobal(L, "sys_pub");
+    lua_pop(L, 1);
+    if (pub_type != LUA_TFUNCTION) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_LUA_STATE);
+
+    uint64_t wait_id = luat_pushcwait(L);
+    if (!wait_id || lua_getfield(L, -1, "wait") != LUA_TFUNCTION) {
+        return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_LUA_STATE);
+    }
+
+    uint16_t response_capacity = apdu_has_response(op) ? LUAT_MOBILE_APDU_RSP_BUF_SIZE : 0;
+    mobile_apdu_request_t *req = luat_heap_malloc(sizeof(*req) + input_len + 1 + response_capacity);
+    if (!req) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_NO_MEM);
+    *req = (mobile_apdu_request_t){
+        .wait_id = wait_id,
+        .op = op,
+        .input_len = input_len,
+        .channel = channel,
+    };
+    if (input_len) memcpy(req->data, input, input_len);
+    req->data[input_len] = '\0';
+    char *response = response_capacity ? apdu_response_buffer(req) : NULL;
+    if (response) memset(response, 0, response_capacity);
+
+    apdu_request_busy = 1;
+    int result = luat_mobile_apdu_submit(op, channel, input_len ? req->data : NULL, input_len,
+                                         response, response_capacity, apdu_complete_request, req);
+    if (result != 0) {
+        apdu_request_busy = 0;
+        luat_heap_free(req);
+        return apdu_push_error(L, result);
+    }
+
+    /* Completion owns the request independently of the Lua wait. */
+    int status = lua_pcallk(L, 0, 3, 0, 0, apdu_finish_wait);
+    return apdu_finish_wait(L, status, 0);
 }
 
 static const char *apdu_check_hex(lua_State *L, int index, size_t *len, size_t min, size_t max) {
@@ -605,7 +753,7 @@ static const char *apdu_check_hex(lua_State *L, int index, size_t *len, size_t m
     const char *text = lua_tolstring(L, index, len);
     if (*len < min || *len > max || (*len & 1)) return NULL;
     for (size_t i = 0; i < *len; ++i) {
-        if (!luat_mobile_apdu_is_hex(text[i])) return NULL;
+        if (!apdu_is_hex(text[i])) return NULL;
     }
     return text;
 }
@@ -634,11 +782,11 @@ static int apdu_valid_index(lua_State *L) {
 local resp, err = mobile.csim(0, "00A40004023F00")
 */
 static int l_mobile_csim(lua_State *L) {
-    if (!apdu_valid_index(L)) return apdu_invalid_argument(L);
+    if (!apdu_valid_index(L)) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_INVALID);
     size_t len;
     const char *apdu = apdu_check_hex(L, 2, &len, 8, LUAT_MOBILE_APDU_MAX_HEX_LEN);
-    if (!apdu) return apdu_invalid_argument(L);
-    return luat_mobile_apdu_lua_submit(L, LUAT_MOBILE_APDU_CSIM, 0, apdu, (uint16_t)len);
+    if (!apdu) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_INVALID);
+    return apdu_submit(L, LUAT_MOBILE_APDU_CSIM, 0, apdu, (uint16_t)len);
 }
 
 /*
@@ -650,11 +798,11 @@ static int l_mobile_csim(lua_State *L) {
 @return int 错误码，成功返回 nil
 */
 static int l_mobile_ccho(lua_State *L) {
-    if (!apdu_valid_index(L)) return apdu_invalid_argument(L);
+    if (!apdu_valid_index(L)) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_INVALID);
     size_t len;
     const char *aid = apdu_check_hex(L, 2, &len, 2, LUAT_MOBILE_APDU_MAX_AID_HEX_LEN);
-    if (!aid) return apdu_invalid_argument(L);
-    return luat_mobile_apdu_lua_submit(L, LUAT_MOBILE_APDU_CCHO, 0, aid, (uint16_t)len);
+    if (!aid) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_INVALID);
+    return apdu_submit(L, LUAT_MOBILE_APDU_CCHO, 0, aid, (uint16_t)len);
 }
 
 /*
@@ -668,13 +816,13 @@ static int l_mobile_ccho(lua_State *L) {
 @return int 错误码，成功返回 nil
 */
 static int l_mobile_cgla(lua_State *L) {
-    if (!apdu_valid_index(L)) return apdu_invalid_argument(L);
+    if (!apdu_valid_index(L)) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_INVALID);
     uint8_t channel = apdu_check_channel(L, 2);
-    if (!channel) return apdu_invalid_argument(L);
+    if (!channel) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_INVALID);
     size_t len;
     const char *apdu = apdu_check_hex(L, 3, &len, 8, LUAT_MOBILE_APDU_MAX_HEX_LEN);
-    if (!apdu) return apdu_invalid_argument(L);
-    return luat_mobile_apdu_lua_submit(L, LUAT_MOBILE_APDU_CGLA, channel, apdu, (uint16_t)len);
+    if (!apdu) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_INVALID);
+    return apdu_submit(L, LUAT_MOBILE_APDU_CGLA, channel, apdu, (uint16_t)len);
 }
 
 /*
@@ -686,10 +834,10 @@ static int l_mobile_cgla(lua_State *L) {
 @return int 错误码，成功返回 nil
 */
 static int l_mobile_cchc(lua_State *L) {
-    if (!apdu_valid_index(L)) return apdu_invalid_argument(L);
+    if (!apdu_valid_index(L)) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_INVALID);
     uint8_t channel = apdu_check_channel(L, 2);
-    if (!channel) return apdu_invalid_argument(L);
-    return luat_mobile_apdu_lua_submit(L, LUAT_MOBILE_APDU_CCHC, channel, NULL, 0);
+    if (!channel) return apdu_push_error(L, LUAT_MOBILE_APDU_ERR_INVALID);
+    return apdu_submit(L, LUAT_MOBILE_APDU_CCHC, channel, NULL, 0);
 }
 #endif
 
@@ -1657,7 +1805,7 @@ static int l_mobile_print_apn_table(lua_State* L) {
 
 #include "rotable2.h"
 static const rotable_Reg_t reg_mobile[] = {
-#ifdef LUAT_USE_MOBILE_APDU
+#ifdef LUAT_USE_MOBILE_APDU_ASYNC
     {"csim", ROREG_FUNC(l_mobile_csim)},
     {"ccho", ROREG_FUNC(l_mobile_ccho)},
     {"cgla", ROREG_FUNC(l_mobile_cgla)},

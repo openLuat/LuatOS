@@ -154,7 +154,7 @@ uint8_t luat_mobile_get_sim_ready(int id);
  */
 void luat_mobile_set_sim_detect_sim0_first(void);
 
-#ifdef LUAT_USE_MOBILE_APDU
+#ifdef LUAT_USE_MOBILE_APDU_ASYNC
 #define LUAT_MOBILE_APDU_MAX_HEX_LEN 520
 #define LUAT_MOBILE_APDU_MAX_AID_HEX_LEN 32
 #define LUAT_MOBILE_APDU_RSP_BUF_SIZE 4097
@@ -167,10 +167,6 @@ void luat_mobile_set_sim_detect_sim0_first(void);
 #define LUAT_MOBILE_APDU_ERR_NO_MEM (-13)
 #define LUAT_MOBILE_APDU_ERR_SIM_CONFIG (-1004)
 
-static inline int luat_mobile_apdu_is_hex(char c) {
-    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
-}
-
 typedef enum {
     LUAT_MOBILE_APDU_CSIM,
     LUAT_MOBILE_APDU_CCHO,
@@ -178,7 +174,6 @@ typedef enum {
     LUAT_MOBILE_APDU_CCHC
 } luat_mobile_apdu_op_t;
 
-#ifdef LUAT_USE_MOBILE_APDU_ASYNC
 /* On acceptance, input and response remain valid until done is called once
  * on the Lua thread. A nonzero return means no callback will be delivered.
  * APDU data is HEX, and lengths exclude any NUL terminator. */
@@ -188,20 +183,6 @@ int luat_mobile_apdu_submit(luat_mobile_apdu_op_t op, uint8_t channel,
                             const char *input, uint16_t input_len,
                             char *response, uint16_t response_capacity,
                             luat_mobile_apdu_done_t done, void *context);
-#else
-/* Synchronous platform hooks. APDUs and AIDs are NUL-terminated HEX.
- * The caller supplies an LUAT_MOBILE_APDU_RSP_BUF_SIZE byte response buffer.
- * On success response_len counts the HEX characters, excluding any NUL. */
-int luat_mobile_apdu_csim(const char *apdu, uint16_t apdu_len, char *response, uint16_t *response_len);
-int luat_mobile_apdu_ccho(const char *aid, uint8_t *session_id);
-int luat_mobile_apdu_cgla(uint8_t session_id, const char *apdu, uint16_t apdu_len,
-                         char *response, uint16_t *response_len);
-int luat_mobile_apdu_cchc(uint8_t session_id);
-#endif
-
-/* Common Lua submission for arguments already validated by the binding. */
-int luat_mobile_apdu_lua_submit(lua_State *L, luat_mobile_apdu_op_t op, uint8_t channel,
-                               const char *input, uint16_t input_len);
 #endif
 
 

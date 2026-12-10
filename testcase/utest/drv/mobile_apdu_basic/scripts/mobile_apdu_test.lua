@@ -127,7 +127,7 @@ function t.test_async_and_busy()
     assert(second == nil and second_err == mobile.APDU_ERR_BUSY)
     assert(channel == nil and open_err == mobile.APDU_ERR_BUSY)
     assert(completed and response == "9000" and err == nil)
-    assert(ticks_at_completion >= 2, "Lua timers did not run while the APDU worker was waiting")
+    assert(ticks_at_completion >= 2, "Lua timers did not run while the APDU request was pending")
     assert(mobile.csim(0, SELECT_MF) == "019000")
 end
 

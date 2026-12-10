@@ -19,6 +19,24 @@
 #define LIMB_MASK 0x7fffu
 #define MAX_WINDOW_BITS 6u
 
+/* The second operand is always a 15-bit digit, including neg_inverse.
+ * An RV core without M/Zmmul would lower multiplication to a runtime helper
+ * that can terminate early. Process exactly 15 bits on those cores. */
+#if defined(__riscv) && !defined(__riscv_mul) && !defined(__riscv_zmmul)
+static uint32_t limb_product(uint32_t a, uint32_t digit)
+{
+    uint32_t product = 0;
+    for (unsigned bit = 0; bit < LIMB_BITS; ++bit) {
+        product += a & (0u - (digit & 1u));
+        digit >>= 1;
+        a <<= 1;
+    }
+    return product;
+}
+#else
+#define limb_product(a, digit) ((uint32_t)(a) * (uint32_t)(digit))
+#endif
+
 /* low and out are distinct. The unreduced value is below twice modulus. */
 static void reduce_once(uint16_t *out, const uint16_t *low, uint32_t high,
                         const uint16_t *modulus, size_t count)
@@ -49,16 +67,16 @@ static LUAT_CRYPTO_THUMB_FUNC void montgomery_mul(uint16_t *out, const uint16_t 
     for (size_t i = 0; i < count; i += 2) {
         uint32_t a0 = a[i];
         uint32_t a1 = a[i + 1];
-        uint32_t low = tmp[0] + a0 * b[0];
-        uint32_t f0 = (low * neg_inverse) & LIMB_MASK;
-        uint32_t carry = (low + f0 * modulus[0]) >> LIMB_BITS;
-        low = tmp[1] + a0 * b[1] + f0 * modulus[1] + a1 * b[0] + carry;
-        uint32_t f1 = (low * neg_inverse) & LIMB_MASK;
-        carry = (low + f1 * modulus[0]) >> LIMB_BITS;
+        uint32_t low = tmp[0] + limb_product(a0, b[0]);
+        uint32_t f0 = (limb_product(low, neg_inverse)) & LIMB_MASK;
+        uint32_t carry = (low + limb_product(f0, modulus[0])) >> LIMB_BITS;
+        low = tmp[1] + limb_product(a0, b[1]) + limb_product(f0, modulus[1]) + limb_product(a1, b[0]) + carry;
+        uint32_t f1 = (limb_product(low, neg_inverse)) & LIMB_MASK;
+        carry = (low + limb_product(f1, modulus[0])) >> LIMB_BITS;
 
         /* Contributions from a1 and f1 are one column to the left of
          * a0 and f0. Folding them into the next carry reuses both loads. */
-        carry += a1 * b[1] + f1 * modulus[1];
+        carry += limb_product(a1, b[1]) + limb_product(f1, modulus[1]);
 #if defined(LUAT_CRYPTO_MODEXP_ARM32)
         /* Four row factors and three advancing pointers must stay in
          * registers. GCC -Os otherwise spills operands inside this loop. */
@@ -95,9 +113,9 @@ static LUAT_CRYPTO_THUMB_FUNC void montgomery_mul(uint16_t *out, const uint16_t 
         for (size_t j = 2; j < count; ++j) {
             uint32_t bj = b[j];
             uint32_t nj = modulus[j];
-            uint32_t sum = tmp[j] + carry + a0 * bj + f0 * nj;
+            uint32_t sum = tmp[j] + carry + limb_product(a0, bj) + limb_product(f0, nj);
             tmp[j - 2] = (uint16_t)(sum & LIMB_MASK);
-            carry = (sum >> LIMB_BITS) + a1 * bj + f1 * nj;
+            carry = (sum >> LIMB_BITS) + limb_product(a1, bj) + limb_product(f1, nj);
         }
 #endif
         uint32_t tail = high + carry;
@@ -118,7 +136,8 @@ static LUAT_CRYPTO_THUMB_FUNC uint32_t add_four_rows(uint16_t *t, const uint16_t
                               uint32_t carry)
 {
     uint32_t c0 = coeff[0], c1 = coeff[1], c2 = coeff[2], c3 = coeff[3];
-    uint32_t v0, v1 = y[-3], v2 = y[-2], v3 = y[-1], sum;
+    uint32_t v1 = y[-3], v2 = y[-2], v3 = y[-1];
+    uint32_t v0, sum;
 #if defined(LUAT_CRYPTO_MODEXP_ARM32)
     size_t groups = len / 4;
     uint32_t low;
@@ -155,7 +174,7 @@ static LUAT_CRYPTO_THUMB_FUNC uint32_t add_four_rows(uint16_t *t, const uint16_t
 #else
     for (size_t j = 0; j < len; ++j) {
         v0 = y[j];
-        sum = t[j] + carry + c0 * v0 + c1 * v3 + c2 * v2 + c3 * v1;
+        sum = t[j] + carry + limb_product(c0, v0) + limb_product(c1, v3) + limb_product(c2, v2) + limb_product(c3, v1);
         t[j] = sum & LIMB_MASK;
         carry = sum >> 15;
         v1 = v2;
@@ -170,12 +189,12 @@ static LUAT_CRYPTO_THUMB_FUNC uint32_t add_four_rows(uint16_t *t, const uint16_t
 static uint32_t finish_four_rows(uint16_t *dst, const uint16_t *yend, const uint16_t *c,
                                  uint32_t carry, uint32_t extra)
 {
-    uint32_t s = dst[0] + carry + extra + (uint32_t)c[1] * yend[-1] + (uint32_t)c[2] * yend[-2] +
-                 (uint32_t)c[3] * yend[-3];
+    uint32_t s = dst[0] + carry + extra + limb_product(c[1], yend[-1]) + limb_product(c[2], yend[-2]) +
+                 limb_product(c[3], yend[-3]);
     dst[0] = (uint16_t)(s & LIMB_MASK);
-    s = dst[1] + (s >> 15) + (uint32_t)c[2] * yend[-1] + (uint32_t)c[3] * yend[-2];
+    s = dst[1] + (s >> 15) + limb_product(c[2], yend[-1]) + limb_product(c[3], yend[-2]);
     dst[1] = (uint16_t)(s & LIMB_MASK);
-    s = dst[2] + (s >> 15) + (uint32_t)c[3] * yend[-1];
+    s = dst[2] + (s >> 15) + limb_product(c[3], yend[-1]);
     dst[2] = (uint16_t)(s & LIMB_MASK);
     s = dst[3] + (s >> 15);
     dst[3] = s & LIMB_MASK;
@@ -185,15 +204,15 @@ static uint32_t finish_four_rows(uint16_t *dst, const uint16_t *yend, const uint
  * Their top four output digits have not been reached by an earlier group. */
 static void add_product_rows(uint16_t *t, const uint16_t *c, const uint16_t *y, size_t len)
 {
-    uint32_t s = t[0] + (uint32_t)c[0] * y[0];
+    uint32_t s = t[0] + limb_product(c[0], y[0]);
     t[0] = s & LIMB_MASK;
-    s = t[1] + (s >> 15) + (uint32_t)c[0] * y[1] + (uint32_t)c[1] * y[0];
+    s = t[1] + (s >> 15) + limb_product(c[0], y[1]) + limb_product(c[1], y[0]);
     t[1] = s & LIMB_MASK;
-    s = t[2] + (s >> 15) + (uint32_t)c[0] * y[2] + (uint32_t)c[1] * y[1] +
-        (uint32_t)c[2] * y[0];
+    s = t[2] + (s >> 15) + limb_product(c[0], y[2]) + limb_product(c[1], y[1]) +
+        limb_product(c[2], y[0]);
     t[2] = s & LIMB_MASK;
-    s = t[3] + (s >> 15) + (uint32_t)c[0] * y[3] + (uint32_t)c[1] * y[2] +
-        (uint32_t)c[2] * y[1] + (uint32_t)c[3] * y[0];
+    s = t[3] + (s >> 15) + limb_product(c[0], y[3]) + limb_product(c[1], y[2]) +
+        limb_product(c[2], y[1]) + limb_product(c[3], y[0]);
     t[3] = s & LIMB_MASK;
     uint32_t carry = s >> 15;
     carry = add_four_rows(t + 4, y + 4, len - 4, c, carry);
@@ -225,13 +244,13 @@ static void square_product(uint16_t *tmp, const uint16_t *a, size_t count)
         t[index] = sum & LIMB_MASK; \
         carry = sum >> 15; \
     } while (0)
-        LUAT_MONT_SQUARE_DIAGONAL(0, a0 * a0);
-        LUAT_MONT_SQUARE_DIAGONAL(1, 2u * a0 * a1);
-        LUAT_MONT_SQUARE_DIAGONAL(2, 2u * a0 * a2 + a1 * a1);
-        LUAT_MONT_SQUARE_DIAGONAL(3, 2u * a0 * a3 + 2u * a1 * a2);
-        LUAT_MONT_SQUARE_DIAGONAL(4, 2u * a1 * a3 + a2 * a2);
-        LUAT_MONT_SQUARE_DIAGONAL(5, 2u * a2 * a3);
-        LUAT_MONT_SQUARE_DIAGONAL(6, a3 * a3);
+        LUAT_MONT_SQUARE_DIAGONAL(0, limb_product(a0, a0));
+        LUAT_MONT_SQUARE_DIAGONAL(1, 2u * limb_product(a0, a1));
+        LUAT_MONT_SQUARE_DIAGONAL(2, 2u * limb_product(a0, a2) + limb_product(a1, a1));
+        LUAT_MONT_SQUARE_DIAGONAL(3, 2u * limb_product(a0, a3) + 2u * limb_product(a1, a2));
+        LUAT_MONT_SQUARE_DIAGONAL(4, 2u * limb_product(a1, a3) + limb_product(a2, a2));
+        LUAT_MONT_SQUARE_DIAGONAL(5, 2u * limb_product(a2, a3));
+        LUAT_MONT_SQUARE_DIAGONAL(6, limb_product(a3, a3));
         LUAT_MONT_SQUARE_DIAGONAL(7, 0);
 #undef LUAT_MONT_SQUARE_DIAGONAL
     }
@@ -273,11 +292,11 @@ static void fold_product(uint16_t *out, uint16_t *tmp, const uint16_t *n,
         uint32_t high = ((tmp[top + j] >> bits) |
                         ((uint32_t)tmp[top + j + 1] << (LIMB_BITS - bits))) & LIMB_MASK;
         uint32_t mask = j == top ? top_mask : LIMB_MASK;
-        uint32_t value = (tmp[j] & mask) + c * high + carry;
+        uint32_t value = (tmp[j] & mask) + limb_product(c, high) + carry;
         tmp[j] = (uint16_t)(value & mask);
         carry = value >> (j == top ? bits : LIMB_BITS);
     }
-    carry *= c;
+    carry = limb_product(carry, c);
     for (size_t j = 0; j < count; ++j) {
         uint32_t value = (j <= top ? tmp[j] : 0) + carry;
         tmp[j] = (uint16_t)(value & LIMB_MASK);
@@ -302,16 +321,16 @@ static void square_mod(uint16_t *out, const uint16_t *a, const uint16_t *n,
     for (size_t i = 0; i < count; i += 4) {
         uint16_t *t = tmp + i, coeff[4];
         uint32_t sum = t[0];
-        coeff[0] = (sum * neg_inverse) & LIMB_MASK;
-        sum = t[1] + ((sum + (uint32_t)coeff[0] * n[0]) >> 15) + (uint32_t)coeff[0] * n[1];
-        coeff[1] = (sum * neg_inverse) & LIMB_MASK;
-        sum = t[2] + ((sum + (uint32_t)coeff[1] * n[0]) >> 15) + (uint32_t)coeff[0] * n[2] +
-              (uint32_t)coeff[1] * n[1];
-        coeff[2] = (sum * neg_inverse) & LIMB_MASK;
-        sum = t[3] + ((sum + (uint32_t)coeff[2] * n[0]) >> 15) + (uint32_t)coeff[0] * n[3] +
-              (uint32_t)coeff[1] * n[2] + (uint32_t)coeff[2] * n[1];
-        coeff[3] = (sum * neg_inverse) & LIMB_MASK;
-        carry = (sum + (uint32_t)coeff[3] * n[0]) >> 15;
+        coeff[0] = (limb_product(sum, neg_inverse)) & LIMB_MASK;
+        sum = t[1] + ((sum + limb_product(coeff[0], n[0])) >> 15) + limb_product(coeff[0], n[1]);
+        coeff[1] = (limb_product(sum, neg_inverse)) & LIMB_MASK;
+        sum = t[2] + ((sum + limb_product(coeff[1], n[0])) >> 15) + limb_product(coeff[0], n[2]) +
+              limb_product(coeff[1], n[1]);
+        coeff[2] = (limb_product(sum, neg_inverse)) & LIMB_MASK;
+        sum = t[3] + ((sum + limb_product(coeff[2], n[0])) >> 15) + limb_product(coeff[0], n[3]) +
+              limb_product(coeff[1], n[2]) + limb_product(coeff[2], n[1]);
+        coeff[3] = (limb_product(sum, neg_inverse)) & LIMB_MASK;
+        carry = (sum + limb_product(coeff[3], n[0])) >> 15;
         carry = add_four_rows(t + 4, n + 4, count - 4, coeff, carry);
         extra = finish_four_rows(t + count, n + count, coeff, carry, extra);
     }

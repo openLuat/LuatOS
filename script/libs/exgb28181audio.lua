@@ -251,14 +251,18 @@ end
 
 -- ==================== 麦克风采集（视频内嵌音频） ====================
 --[[
-audio_v2.record 把麦克风编成 RAW PCM，每 20ms 一帧(320 字节)。回调里只入队/
-切帧，由 on_frame 交给应用（通常是 client.push_ps_audio 编码进视频 PS）。
+audio_v2.record 优先用 G.711A 直采（160B/20ms），固件不支持时回退 RAW
+PCM（320B/20ms）。回调里只入队/切帧，由 on_frame 交给应用（通常是
+client.push_ps_audio 编码进视频 PS）。
 
 **与对讲互斥**：mic_start 拒绝在 voip 忙/对讲运行时启动；M.start 也会先
 mic_stop()。麦克风同一时刻只能服务一个去处。
 ]]
-local MIC_BACKLOG_FRAMES = 8    -- 音频回调一次最多保留的积压
-local MIC_QUEUE_FRAMES   = 10   -- 任务侧待发队列上限(200ms)
+local MIC_BACKLOG_FRAMES = 25   -- 音频回调最多保留的积压(500ms)
+local MIC_QUEUE_FRAMES   = 25   -- 任务侧待发队列上限(500ms)
+    -- G.711A 直接用音频驱动的编码器（C 实现），Lua 泵只转发；
+    -- RAW 才需要在 Lua 里 pcm_to_alaw（很慢，会把 VM 吃满）
+    alaw = false, frame_bytes = 320,
 
 local mic = {
     buf = nil, req = nil, active = false,
@@ -280,14 +284,15 @@ local function mic_on_audio(_req, event)
     local n = mic.buf:used()
     if n == 0 then return end
 
-    -- 丢掉过老积压；按 16bit 样本对齐，否则后续字节序会整体错开
-    local keep = 320 * MIC_BACKLOG_FRAMES
+    -- 丢掉过老积压；按整帧对齐（RAW 16bit 时也要保证采样不错位）
+    local fb = mic.frame_bytes
+    local keep = fb * MIC_BACKLOG_FRAMES
     if n > keep then
         local drop = n - keep
-        drop = drop - drop % 2
+        drop = drop - drop % fb
         if drop > 0 then
             mic.buf:del(0, drop)
-            mic.dropped = mic.dropped + drop // 320
+            mic.dropped = mic.dropped + drop // fb
             n = n - drop
         end
     end
@@ -301,9 +306,9 @@ local function mic_on_audio(_req, event)
 
     mic.pcm_tail = mic.pcm_tail .. data
     local q = mic.rxq
-    while #mic.pcm_tail >= 320 do
-        q[#q + 1] = mic.pcm_tail:sub(1, 320)
-        mic.pcm_tail = mic.pcm_tail:sub(321)
+    while #mic.pcm_tail >= fb do
+        q[#q + 1] = mic.pcm_tail:sub(1, fb)
+        mic.pcm_tail = mic.pcm_tail:sub(fb + 1)
     end
     while #q > MIC_QUEUE_FRAMES do
         table.remove(q, 1)
@@ -348,25 +353,34 @@ end
 local function mic_pump_task(gen)
     while mic.active and mic.gen == gen do
         local q = mic.rxq
-        if #q > 0 then
+        -- 每次唤醒最多排空 25 帧（队列上限）：视频任务抢占 Lua VM 时
+        -- 唤醒可能只有 ~14 次/秒，每次只处理 1 帧就永远追不上 50 帧/秒
+        local n = 0
+        while #q > 0 and n < 25 do
+            n = n + 1
             local pcm = table.remove(q, 1)
-            local swap = mic.pcm_swap
-            if swap == nil then
-                local le, be = mic_abs_sums(pcm)
-                mic.diag_frames = mic.diag_frames + 1
-                mic.diag_le = mic.diag_le + le
-                mic.diag_be = mic.diag_be + be
-                if mic.diag_frames >= 50 then
-                    local nl = mic.diag_frames * 160
-                    mic.pcm_swap = (mic.diag_be * 2 < mic.diag_le)
-                    logi(("PCM 字节序判定 swap=%s LE均值=%d BE均值=%d")
-                         :format(tostring(mic.pcm_swap),
-                                 mic.diag_le // nl, mic.diag_be // nl))
+            local pcma, swap
+            if mic.alaw then
+                -- 驱动已经把 PCM 编成 160B A-law，直接转发
+                pcma, swap = pcm, false
+            else
+                swap = mic.pcm_swap
+                if swap == nil then
+                    local le, be = mic_abs_sums(pcm)
+                    mic.diag_frames = mic.diag_frames + 1
+                    mic.diag_le = mic.diag_le + le
+                    mic.diag_be = mic.diag_be + be
+                    if mic.diag_frames >= 50 then
+                        local nl = mic.diag_frames * 160
+                        mic.pcm_swap = (mic.diag_be * 2 < mic.diag_le)
+                        logi(("PCM 字节序判定 swap=%s LE均值=%d BE均值=%d")
+                             :format(tostring(mic.pcm_swap),
+                                     mic.diag_le // nl, mic.diag_be // nl))
+                    end
+                    swap = false      -- 判定前先按 LE 发，避免静音
                 end
-                swap = false      -- 判定前先按 LE 发，避免静音
+                pcma = pcm_to_alaw(pcm, mic.gain, swap)
             end
-
-            local pcma = pcm_to_alaw(pcm, mic.gain, swap)
             local ok, err = pcall(mic.on_frame, pcma)
             if not ok then
                 mic.err_logged = mic.err_logged + 1
@@ -375,13 +389,13 @@ local function mic_pump_task(gen)
                 end
             end
             mic.pushed = mic.pushed + 1
-            if mic.debug and mic.pushed % 50 == 0 then
+            if not mic.alaw and mic.debug and mic.pushed % 50 == 0 then
                 local mn, mx, avg, zc = mic_frame_stats(pcm, swap)
                 logi(("内嵌音频 已推 %d 次 PCM min=%d max=%d 均幅=%d 过零=%d/160 swap=%s")
                      :format(mic.pushed, mn, mx, avg, zc, tostring(swap)))
             end
         end
-        sys.wait(10)
+        sys.wait(5)
     end
 end
 
@@ -419,8 +433,9 @@ function M.mic_start(opts)
     if not (audio_v2 and audio_v2.record) then
         return false, "固件没有 audio_v2.record"
     end
-    if audio_v2.DATA_CODEC_TYPE_RAW == nil then
-        return false, "固件没有 RAW 录音模式"
+    local use_alaw = audio_v2.DATA_CODEC_TYPE_G711_ALAW ~= nil
+    if not use_alaw and audio_v2.DATA_CODEC_TYPE_RAW == nil then
+        return false, "固件没有 RAW/G711A 录音模式"
     end
     if audio_v2.debug then audio_v2.debug(opts.debug and true or false) end
     if audio_v2.get_driver_info then
@@ -431,7 +446,8 @@ function M.mic_start(opts)
     local okhw, wh = hw_prepare(opts)
     if not okhw then return false, wh end
     if not mic.buf then
-        mic.buf = zbuff.create(2048)
+        -- 25 帧 × 320B 留余量；视频编码抢占 Lua 时能多扛 500ms
+        mic.buf = zbuff.create(8192)
         if not mic.buf then return false, "zbuff 创建失败" end
     end
     audio_v2.on(audio_dispatch)
@@ -451,8 +467,13 @@ function M.mic_start(opts)
     if gain < 1 then gain = 1 elseif gain > 8 then gain = 8 end
     mic.gain = gain
     mic.debug = opts.debug and true or false
-    local ok, idx = audio_v2.record(mic.buf, 1,
-        audio_v2.DATA_CODEC_TYPE_RAW, 0, SAMPLE_RATE, 16, 1)
+    -- 优先 G.711A：编码在 C 侧完成，Lua 泵只转发 160B/帧，避免每帧
+    -- 做 160 次 Lua 数学运算（实测会占满 VM，泵掉到 18 帧/秒）
+    mic.alaw = use_alaw
+    mic.frame_bytes = use_alaw and 160 or 320
+    local codec = use_alaw and audio_v2.DATA_CODEC_TYPE_G711_ALAW
+                          or audio_v2.DATA_CODEC_TYPE_RAW
+    local ok, idx = audio_v2.record(mic.buf, 1, codec, 0, SAMPLE_RATE, 16, 1)
     if not ok then return false, "audio_v2.record 启动失败" end
     mic.req, mic.active = idx, true
     -- 采集泵：回调只入队，编码/推流在这里做（见 mic_on_audio 的说明）
@@ -460,7 +481,8 @@ function M.mic_start(opts)
     local gen = mic.gen
     sys.taskInit(function() mic_pump_task(gen) end)
     logi("麦克风采集已启动 request=" .. tostring(idx) ..
-         " (RAW PCM, gain=" .. tostring(mic.gain) .. ")")
+         (use_alaw and " (G711A)" or " (RAW PCM)") ..
+         " gain=" .. tostring(mic.gain))
     return true
 end
 

@@ -402,5 +402,37 @@ void luat_audio_request_init_record_temp_buffer(luat_audio_request_block_t *requ
  * @param is_pause 是否暂停录音通道，0-继续录音，1-暂停录音通道
  */
 void luat_audio_request_record_pause(luat_audio_request_block_t *request_block, uint8_t is_pause);
+
+/* ------------------------------------------------------------------
+ * speech 外部喂数 / PCMA tap（C 层，回调在 audio task 里执行）
+ *
+ * 全双工 speech 的 PCM 搬运不必经过 Lua：引擎注册 feeder 后，GET/NEED
+ * 事件由 audio task 直接调用它，Lua 回调不再收到这两个事件。
+ * tap 与 feeder 共用同一份录音 PCMA，用于对讲时把麦克风音频同时复制到
+ * 视频 PS（PCM 只采集一次）。
+ * ------------------------------------------------------------------ */
+typedef struct {
+    /* 录音 PCMA；返回 <0 表示本次未消费（仅用于统计） */
+    int (*on_record)(const uint8_t *pcma, size_t len, void *ctx);
+    /* 播放：往 pcma_out 填最多 max_len 字节 PCMA，返回实际字节数 */
+    int (*on_need)(uint8_t *pcma_out, size_t max_len, void *ctx);
+} luat_audio_speech_feeder_t;
+
+/* 下一个 speech 请求使用的 feeder（在 audio_v2.speech 之前调用）。
+   只能有一个 pending；audio_v2.speech 创建请求时消费并清空。 */
+int luat_audio_prepare_speech_feeder(const luat_audio_speech_feeder_t *feeder, void *ctx);
+void luat_audio_cancel_speech_feeder(void);
+
+/* 直接绑定/解绑某个已存在的请求（按 request_index）。 */
+int luat_audio_bind_speech_feeder(uint8_t request_index,
+        const luat_audio_speech_feeder_t *feeder, void *ctx);
+void luat_audio_unbind_speech_feeder(uint8_t request_index);
+
+/* PCMA tap：feeder 的 GET 分支每读到一段 PCMA 就调用一次。
+   同一时刻只保留一个 tap；重复注册以最后一次为准。 */
+typedef int (*luat_audio_pcma_tap_t)(const uint8_t *pcma, size_t len, void *ctx);
+int luat_audio_register_pcma_tap(luat_audio_pcma_tap_t cb, void *ctx);
+void luat_audio_unregister_pcma_tap(luat_audio_pcma_tap_t cb);
+
 /** @} */
 #endif

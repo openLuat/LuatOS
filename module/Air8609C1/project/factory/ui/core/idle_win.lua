@@ -1376,7 +1376,11 @@ local function update_time_date(time_str, date_str, weekday_str)
 end
 
 local function update_wifi_icon(level)
-    if level == nil then return end
+    -- 图标只有 wifixinhao0-5 六张：0=断开（带斜杠），1-5=信号格。
+    -- 越界会拼出不存在的文件名，set_src 失败就保留原图，表现为"图标不动"。
+    level = tonumber(level)
+    if not level then return end
+    if level < 0 then level = 0 elseif level > 5 then level = 5 end
     status_cache.wifi_level = level
     if wifi_icon then wifi_icon:set_src("/luadb/wifixinhao" .. level .. ".png") end
 end
@@ -2641,6 +2645,10 @@ local function on_create()
     sys.subscribe("STATUS_TIME_UPDATED", update_time_date)
     if has_4g then sys.subscribe("STATUS_SIGNAL_UPDATED", update_mobile_icon) end
     if has_wifi then sys.subscribe("STATUS_WIFI_SIGNAL_UPDATED", update_wifi_icon) end
+    -- 状态事件是即时的、错过就没了：订阅建立后主动要一次当前状态。
+    -- 否则 WiFi 在桌面创建之前就连上，之后等级不再变化（status_src_app 只在
+    -- 等级变化时才发布），图标会一直停在创建时的初值 wifixinhao0（断开态）。
+    sys.publish("REQUEST_STATUS_REFRESH")
     sys.subscribe("APP_STORE_INSTALLED_UPDATED", on_installed_updated)
     sys.subscribe("APP_STORE_ACTION_DONE", on_uninstall_done)
     sys.subscribe("WEATHER_UPDATED", on_weather_updated)

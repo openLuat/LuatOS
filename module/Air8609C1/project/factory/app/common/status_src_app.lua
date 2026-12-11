@@ -16,7 +16,7 @@
 
 发布: STATUS_TIME_UPDATED(time, date, weekday)      → 时间更新（分钟/日期变化时）
 发布: STATUS_SIGNAL_UPDATED(level)                   → 4G 信号等级更新
-发布: STATUS_WIFI_SIGNAL_UPDATED(level)              → WiFi 信号等级更新 (0-5)
+发布: STATUS_WIFI_SIGNAL_UPDATED(level)              → WiFi 信号等级更新 (0=未连接, 1-5=信号格)
 
 1、管理时间信息，每秒更新当前时间、日期、星期；
 2、管理WiFi信号强度，通过监听WIFI_CONNECTED/DISCONNECTED事件控制RSSI轮询；
@@ -33,7 +33,7 @@ status_provider 只负责 RSSI 信号强度轮询，通过 WIFI_CONNECTED/DISCON
 2、StatusProvider.get_date()：获取当前日期（YYYY-MM-DD）
 3、StatusProvider.get_weekday()：获取当前星期几（中文）
 4、StatusProvider.get_signal_level()：获取4G信号等级（-1或1-5，仅Air8000）
-5、StatusProvider.get_wifi_signal_level()：获取WiFi信号等级（0-4）
+5、StatusProvider.get_wifi_signal_level()：获取WiFi信号等级（0=未连接, 1-5=信号格）
 ]]
 
 local has_4g = _G.project_config and _G.project_config.features and _G.project_config.features.net_4g
@@ -84,20 +84,21 @@ end
 --[[
 RSSI信号强度转等级
 @param number rssi - 信号强度值
-@return number level - 信号等级（0-4）
+@return number level - 信号等级（1-5，与图标 wifixinhao1-5 的格数一一对应；0 专表未连接）
 ]]
 local function rssi_to_level(rssi)
-    if not rssi then return 0 end
-    if rssi > -60 then
+    -- 拿不到 rssi 按最弱处理，不能返回 0：0 在图标里是 wifixinhao0（带斜杠的断开态）
+    if not rssi then return 1 end
+    if rssi > -50 then
+        return 5
+    elseif rssi > -60 then
         return 4
     elseif rssi > -70 then
         return 3
     elseif rssi > -80 then
         return 2
-    elseif rssi <= -80 then
-        return 1
     else
-        return 0
+        return 1
     end
 end
 
@@ -125,9 +126,9 @@ local function update_wifi_signal()
             sys.publish("STATUS_WIFI_SIGNAL_UPDATED", wifi_signal_level)
         end
     else
-        -- 已连接但无法获取RSSI（IP尚未就绪），保持"正在获取IP"状态
-        if wifi_signal_level ~= 5 then
-            wifi_signal_level = 5
+        -- 已连接但拿不到 RSSI（IP 尚未就绪）：按最弱显示，别用满格冒充
+        if wifi_signal_level ~= 1 then
+            wifi_signal_level = 1
             sys.publish("STATUS_WIFI_SIGNAL_UPDATED", wifi_signal_level)
         end
     end
@@ -141,9 +142,8 @@ end
 local function handle_wifi_connected(ssid)
     log.info("status_provider", "WiFi已连接:", ssid)
     wifi_connected = true
-    -- L2已连接AP但IP尚未获取，发布level=5显示"正在获取IP"图标
-    -- IP_READY后会启动RSSI轮询，届时更新为真实信号等级0-4
-    wifi_signal_level = 5
+    -- L2 已连 AP 但 IP 尚未获取：按最弱显示，IP_READY 后 RSSI 轮询会更新为真实等级 1-5
+    wifi_signal_level = 1
     sys.publish("STATUS_WIFI_SIGNAL_UPDATED", wifi_signal_level)
 end
 
@@ -354,8 +354,8 @@ local function init_module()
             local info = wlan.getInfo()
             if info and info.ssid then
                 wifi_connected = true
-                -- 先发布"正在获取IP"状态，RSSI轮询会在获取到信号后更新为真实等级
-                wifi_signal_level = 5
+                -- 先按最弱显示，RSSI 轮询拿到信号后更新为真实等级 1-5
+                wifi_signal_level = 1
                 sys.publish("STATUS_WIFI_SIGNAL_UPDATED", wifi_signal_level)
                 update_wifi_signal()
                 wifi_timer = sys.timerLoopStart(update_wifi_signal, 1000)

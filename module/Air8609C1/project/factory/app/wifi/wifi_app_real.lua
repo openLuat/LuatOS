@@ -393,8 +393,8 @@ local function on_sta_event(evt, data)
         local on_air = wifi_switch_on()
         if on_air then update_status(wifi_state) end
         if not on_air then return end
-        -- 发布WiFi信号图标更新（连接中，用等级2表示）
-        sys.publish("STATUS_WIFI_SIGNAL_UPDATED", 2)
+        -- 连接中（IP 未就绪）按最弱显示，等级语义：0=未连接, 1-5=信号格
+        sys.publish("STATUS_WIFI_SIGNAL_UPDATED", 1)
         if user_connect then
             user_connect = false
             -- 保存到已存储列表
@@ -505,11 +505,12 @@ local function on_ip_ready(ip, adapter)
     stop_auto_connect()
 
     if wifi_switch_on() then update_status(wifi_state) end
-    -- 获取RSSI后更新WiFi信号图标
+    -- 获取RSSI后更新WiFi信号图标（阈值与 status_src_app.rssi_to_level 一致：
+    -- 0=未连接, 1-5=信号格，图标 wifixinhao1-5 的格数与之对应）
     if info and info.rssi then
-        local level = 0
+        local level = 1
         local r = info.rssi
-        if r > -50 then level = 4 elseif r > -60 then level = 3 elseif r > -70 then level = 2 elseif r > -80 then level = 1 end
+        if r > -50 then level = 5 elseif r > -60 then level = 4 elseif r > -70 then level = 3 elseif r > -80 then level = 2 end
         sys.publish("STATUS_WIFI_SIGNAL_UPDATED", level)
     end
 end

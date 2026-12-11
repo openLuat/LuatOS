@@ -11,6 +11,7 @@
 #include "luat_web_runtime.h"
 #include "luat_pcsim_host.h"
 #include "luat_pc_log.h"
+#include "luat_netdrv_capture_pc.h"
 
 #include "bget.h"
 
@@ -125,6 +126,12 @@ int main(int argc, char** argv) {
     luat_pcconf_init();
 
     luat_log_init_win32();
+#ifdef LUAT_USE_NETDRV_IP_CAPTURE
+    if (luat_netdrv_capture_pc_init()) {
+        LLOGE("IP capture initialization failed");
+        return -1;
+    }
+#endif
     bpool(luavm_heap, LUAT_HEAP_SIZE);
     luat_heap_opt_init(LUAT_HEAP_PSRAM);
     
@@ -177,6 +184,9 @@ int main(int argc, char** argv) {
     uv_luat_main(NULL);
 
     luat_agent_ctl_stop();
+#ifdef LUAT_USE_NETDRV_IP_CAPTURE
+    luat_netdrv_capture_pc_stop();
+#endif
     luat_log_deinit_win32();
     luat_webc_shutdown();
     return 0;

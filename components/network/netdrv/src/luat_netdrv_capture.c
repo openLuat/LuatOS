@@ -7,12 +7,37 @@
 #include "luat_mcu.h"
 #include "lwip/pbuf.h"
 
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
+
 static uint32_t snaplens[NW_ADAPTER_INDEX_LWIP_NETIF_QTY];
 static uint32_t sequence;
 static uint32_t dropped;
 
-__attribute__((weak)) uint32_t luat_netdrv_capture_counter_add(uint32_t *counter) {
+LUAT_WEAK uint32_t luat_netdrv_capture_counter_add(uint32_t *counter) {
+#ifdef LUAT_BSP_PC
+    (void)counter;
+    return 0;
+#else
     return __sync_add_and_fetch(counter, 1);
+#endif
+}
+
+static uint32_t capture_load(uint32_t *value) {
+#ifdef _MSC_VER
+    return (uint32_t)_InterlockedCompareExchange((volatile long *)value, 0, 0);
+#else
+    return __atomic_load_n(value, __ATOMIC_ACQUIRE);
+#endif
+}
+
+static void capture_store(uint32_t *dest, uint32_t value) {
+#ifdef _MSC_VER
+    _InterlockedExchange((volatile long *)dest, (long)value);
+#else
+    __atomic_store_n(dest, value, __ATOMIC_RELEASE);
+#endif
 }
 
 static void put_u16(uint8_t *dest, uint16_t value) {
@@ -33,25 +58,28 @@ static void put_u64(uint8_t *dest, uint64_t value) {
 }
 
 uint32_t luat_netdrv_capture_dropped(void) {
-    return __atomic_load_n(&dropped, __ATOMIC_RELAXED);
+    return capture_load(&dropped);
 }
 
-__attribute__((weak)) int luat_netdrv_capture_platform_config(int id, uint16_t snaplen) {
+/* PC supplies its own configuration hook; MSVC has no weak definitions. */
+#ifndef LUAT_BSP_PC
+LUAT_WEAK int luat_netdrv_capture_platform_config(int id, uint16_t snaplen) {
     (void)id;
     (void)snaplen;
     return 0;
 }
+#endif
 
 int luat_netdrv_capture_config(int id, uint16_t snaplen) {
     if (id <= NW_ADAPTER_INDEX_LWIP_NONE || id >= NW_ADAPTER_INDEX_LWIP_NETIF_QTY
         || snaplen > LUAT_NETDRV_CAPTURE_MAX_LEN) {
         return -1;
     }
-    uint32_t previous = __atomic_load_n(&snaplens[id], __ATOMIC_ACQUIRE);
-    __atomic_store_n(&snaplens[id], snaplen, __ATOMIC_RELEASE);
+    uint32_t previous = capture_load(&snaplens[id]);
+    capture_store(&snaplens[id], snaplen);
     int ret = luat_netdrv_capture_platform_config(id, snaplen);
     if (ret) {
-        __atomic_store_n(&snaplens[id], previous, __ATOMIC_RELEASE);
+        capture_store(&snaplens[id], previous);
         return ret;
     }
     return 0;
@@ -61,7 +89,7 @@ static uint16_t capture_limit(int id) {
     if (id <= NW_ADAPTER_INDEX_LWIP_NONE || id >= NW_ADAPTER_INDEX_LWIP_NETIF_QTY) {
         return 0;
     }
-    return (uint16_t)__atomic_load_n(&snaplens[id], __ATOMIC_ACQUIRE);
+    return (uint16_t)capture_load(&snaplens[id]);
 }
 
 /* Read just the headers from a possibly chained pbuf. Never move its payload. */

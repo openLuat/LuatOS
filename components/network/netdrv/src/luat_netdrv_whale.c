@@ -16,6 +16,7 @@
 #include "luat_netdrv_whale.h"
 #include "luat_netdrv_event.h"
 #include "luat_netdrv_pkg.h"
+#include "luat_netdrv_capture.h"
 
 #define LUAT_LOG_TAG "netdrv.whale"
 #include "luat_log.h"
@@ -29,10 +30,12 @@ static err_t netif_output(struct netif *netif, struct pbuf *p);
 void luat_netdrv_whale_dataout(luat_netdrv_t* drv, void* userdata, uint8_t* buff, uint16_t len) {
     // TODO 发送到spi slave task
     // LLOGD("上行给主机的IP数据 %d %p %d", drv->id, buff, len);
-    if (len < 0) {
+    if (!buff || !len) {
         return;
     }
     // TODO 这里应该根据userdata, 也就是whale上下文, 转发可配置的出口
+    luat_netdrv_capture_raw(drv->id, 1, buff, len,
+        drv->netif && (drv->netif->flags & (NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET)));
     luat_airlink_queue_send_ippkg(drv->id, buff, len);
 }
 
@@ -66,6 +69,9 @@ static err_t netif_output(struct netif *netif, struct pbuf *p) {
         luat_airlink_hexdump("上行给硬件", buff, p->tot_len);
     }
     // TODO 这里应该根据userdata, 也就是whale上下文, 转发可配置的出口
+    /* Only the final hardware path is captured; Lua-intercepted TX returns above. */
+    luat_netdrv_capture_pbuf(netdrv->id, 1, p,
+        (netif->flags & (NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET)) != 0);
     int ret = luat_airlink_queue_send_ippkg(netdrv->id, buff, p->tot_len);
     luat_heap_opt_free(LUAT_HEAP_PSRAM, buff);
     if (ret != 0) {

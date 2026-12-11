@@ -260,7 +260,7 @@ void luat_audio_driver_device_data_callback(luat_audio_driver_probe_t probe, uin
 	u_data.u8[3] = probe.rx_bus_id;
 	msg.handler = _l_audio_handler;
 	msg.ptr = luat_heap_malloc(len);
-	msg.arg1 = LUAT_AUDIO_DEVICE_EVENT_RX_DATA;
+	msg.arg1 = u_data.u32;
 	msg.arg2 = len;
     if (msg.ptr) {
         memcpy(msg.ptr, rx_data, len);

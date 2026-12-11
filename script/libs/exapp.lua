@@ -121,6 +121,7 @@
 -- ==============================================
 
 local exapp = {}
+local active_updates = {}
 
 -- 加载 httpplus 用于断点续传（每次创建新连接，WiFi 断线恢复后不受内部状态影响）
 local httpplus = require("httpplus")
@@ -128,6 +129,24 @@ local httpplus = require("httpplus")
 -- 应用管理表：记录每个正在运行的应用
 -- key: app_path (如 "/app_store/app_hello/"), value: 应用信息
 local app_registry = {}
+local managed_touch = false
+local touch_callbacks = {}
+
+-- Hosts with their own AirUI subscription can dispatch to the foreground app.
+function exapp.enable_managed_touch()
+    managed_touch = true
+end
+
+function exapp.dispatch_touch(path, ...)
+    local callback = touch_callbacks[path]
+    if callback then
+        local ok, err = pcall(callback, ...)
+        if not ok then
+            touch_callbacks[path] = nil
+            log.error("exapp.touch", path, err)
+        end
+    end
+end
 
 -- 已安装应用信息表（统一数据源，由 init 扫描填充，云端安装/卸载会更新）
 -- key: app_name 应用目录名称 (如 "app_hello"), value: { cn_name, path, version, category, description, install_time }
@@ -240,16 +259,37 @@ end
 
 -- 保存存储优先级配置到 fskv
 local function save_storage_config(priority_list)
-    storage_priority = priority_list
     local config_str = json.encode(priority_list)
     local ok = fskv.set("storage_priority", config_str)
     if ok then
+        storage_priority = priority_list
         log.info("storage_config", "saved priority:", config_str)
         sys.publish("STORAGE_PRIORITY_CHANGED", priority_list)
     else
         log.warn("storage_config", "failed to persist priority")
     end
     return ok
+end
+
+--- 返回当前优先级及存储就绪状态的快照。
+function exapp.storage_options()
+    local priority, options = {}, {}
+    for index, key in ipairs(storage_priority) do priority[index] = key end
+    for key, def in pairs(STORAGE_DEFS) do
+        options[key] = {mount=def.mount_point, label=def.label, available=storage_available[key]}
+    end
+    return priority, options
+end
+
+--- 保存安装优先级，拒绝未知或重复的介质。
+function exapp.set_storage_priority(priority)
+    if type(priority) ~= "table" or #priority == 0 then return false end
+    local seen, list = {}, {}
+    for index, key in ipairs(priority) do
+        if not STORAGE_DEFS[key] or seen[key] then return false end
+        seen[key], list[index] = true, key
+    end
+    return save_storage_config(list)
 end
 
 -- 探测指定挂载点的存储介质是否可用
@@ -398,54 +438,33 @@ end
 ]]
 local function select_storage_location(app_size_kb)
     local reasons = {}
-    local first_available = nil  -- 兜底：第一个可用的存储（空间未知时使用）
-
-    for _, type_key in ipairs(storage_priority) do
-        if not storage_available[type_key] then
-            reasons[#reasons + 1] = STORAGE_DEFS[type_key].label .. "未就绪"
-        elseif app_size_kb then
-            local mount_point = STORAGE_DEFS[type_key].mount_point
-            local free_kb = get_estimated_free_kb(mount_point)
-            local is_first = (not first_available)  -- 在赋值前保存，供后续elseif判断
+    local unknown
+    for _, key in ipairs(storage_priority) do
+        local def = STORAGE_DEFS[key]
+        if not storage_available[key] then
+            reasons[#reasons + 1] = def.label .. "未就绪"
+        elseif not app_size_kb then
+            return key, def.mount_point
+        else
+            local free_kb = get_estimated_free_kb(def.mount_point)
             if free_kb then
-                -- 记录第一个可用位置作为兜底
-                if is_first then
-                    first_available = {type_key, mount_point}
-                end
-                -- 安装后需保留至少 MIN_FREE_SPACE_KB 防止FAT簇开销导致超额
                 local needed = app_size_kb + MIN_FREE_SPACE_KB
                 if free_kb >= needed then
-                    log.info("storage_select", "selected", STORAGE_DEFS[type_key].label, "free", free_kb, "KB", "need", needed, "KB")
-                    return type_key, mount_point, nil
-                else
-                    reasons[#reasons + 1] = string.format(
-                        "%s空间不足(需%.0fKB, 剩%.0fKB)",
-                        STORAGE_DEFS[type_key].label, needed, free_kb
-                    )
+                    log.info("storage_select", "selected", def.label, "free", free_kb, "KB", "need", needed, "KB")
+                    return key, def.mount_point
                 end
-            elseif is_first then
-                -- 最高优先级存储无法获取空间信息（io.fsstat返回total_kb==0），不盲目跳过
-                -- 直接信任并选择，若实际空间不足会在后续下载/解压阶段报明确错误
-                log.warn("storage_select", "selecting", STORAGE_DEFS[type_key].label, "(space unknown, fsstat returned 0 blocks, trusting)")
-                return type_key, mount_point, nil
+                reasons[#reasons + 1] = string.format("%s空间不足(需%.0fKB, 剩%.0fKB)", def.label, needed, free_kb)
+            elseif not unknown then
+                unknown = key
             end
-            -- free_kb为nil且非最高优先级 → 无法确定空间，跳过继续尝试下一个
-            log.info("storage_select", "skipped", STORAGE_DEFS[type_key].label, "(space unknown)")
-        else
-            log.info("storage_select", "selected", STORAGE_DEFS[type_key].label)
-            return type_key, STORAGE_DEFS[type_key].mount_point, nil
         end
     end
-
-    -- 无明确空间足够的位置，回退到第一个可用的
-    if first_available then
-        log.warn("storage_select", "fallback to", STORAGE_DEFS[first_available[1]].label, "(space unknown)")
-        return first_available[1], first_available[2], nil
+    if unknown then
+        local def = STORAGE_DEFS[unknown]
+        log.warn("storage_select", "size unknown for", def.label)
+        return unknown, def.mount_point
     end
-
-    local reason = #reasons > 0
-        and table.concat(reasons, "; ")
-        or "没有可用的存储位置"
+    local reason = #reasons > 0 and table.concat(reasons, "; ") or "没有可用的存储位置"
     log.error("storage_select", reason)
     return nil, nil, reason
 end
@@ -572,6 +591,7 @@ end
     - 检测内存泄漏（比较清理后内存与基准值）
 ]]
 local function sandbox_cleanup(app_path, my_env, unsubscribe_all, mem_base, sandbox_container, stop_all_timers)
+    touch_callbacks[app_path] = nil
     log.info("sandbox_cleanup", "start cleanup:", app_path)
 
     -- 先停止所有定时器
@@ -652,62 +672,41 @@ local function lsdir_all(dir)
     return all
 end
 
--- 递归拷贝目录（用于更新时跨存储迁移data目录）
--- 仅拷贝文件，跳过无法读取的项
+-- 复制更新前的应用数据。发生读写错误时保留源数据和旧程序。
 local function copy_data_dir(src_dir, dst_dir)
-    if not io.dexist(src_dir) then return false end
-    if not io.dexist(dst_dir) then
-        local ok = io.mkdir(dst_dir)
-        if not ok then
-            log.warn("copy_data_dir", "cannot create dst dir:", dst_dir)
-            return false
-        end
-    end
-    local list = lsdir_all(src_dir)
-    for _, item in ipairs(list) do
-        local src_path = src_dir .. item.name
-        local dst_path = dst_dir .. item.name
-        if item.type == 1 then
-            copy_data_dir(src_path .. "/", dst_path .. "/")
-        else
-            -- 读取源文件内容，写入目标文件
-            local data = io.readFile(src_path)
-            if data then
-                io.writeFile(dst_path, data)
+    if not io.dexist(dst_dir) and not io.mkdir(dst_dir) then return false end
+    local offset = 0
+    while true do
+        local ok, entries = io.lsdir(src_dir, 50, offset)
+        if not ok or type(entries) ~= "table" then return false end
+        for _, item in ipairs(entries) do
+            local src, dst = src_dir .. item.name, dst_dir .. item.name
+            if item.type == 1 then
+                if not copy_data_dir(src .. "/", dst .. "/") then return false end
             else
-                log.warn("copy_data_dir", "cannot read:", src_path)
+                local input = io.open(src, "rb")
+                if not input then return false end
+                local output = io.open(dst, "wb")
+                if not output then input:close(); return false end
+                local expected = tonumber(item.size) or input:seek("end")
+                local copied = 0
+                local success = expected and input:seek("set", 0) ~= nil
+                while success and copied < expected do
+                    local buffer = input:read(math.min(4096, expected - copied))
+                    success = buffer and #buffer > 0 and output:write(buffer)
+                    if success then
+                        copied = copied + #buffer
+                        sys.wait(1)
+                    end
+                end
+                input:close()
+                local closed = output:close()
+                if not success or not closed then return false end
             end
         end
+        if #entries < 50 then return true end
+        offset = offset + #entries
     end
-    return true
-end
-
--- 递归拷贝目录（用于更新时跨存储迁移data目录）
-local function copy_data_dir(src_dir, dst_dir)
-    if not io.dexist(src_dir) then return false end
-    if not io.dexist(dst_dir) then
-        local ok = io.mkdir(dst_dir)
-        if not ok then
-            log.warn("copy_data_dir", "cannot create dst dir:", dst_dir)
-            return false
-        end
-    end
-    local list = lsdir_all(src_dir)
-    for _, item in ipairs(list) do
-        local src_path = src_dir .. item.name
-        local dst_path = dst_dir .. item.name
-        if item.type == 1 then
-            copy_data_dir(src_path .. "/", dst_path .. "/")
-        else
-            local data = io.readFile(src_path)
-            if data then
-                io.writeFile(dst_path, data)
-            else
-                log.warn("copy_data_dir", "cannot read:", src_path)
-            end
-        end
-    end
-    return true
 end
 
 -- 递归删除目录（用于云端卸载）
@@ -729,6 +728,25 @@ local function rmdir_recursive(dir)
         ok = os.remove(dir)
     end
     return ok
+end
+
+local function recover_updates(mount)
+    local backups = mount .. ".exapp-backup/"
+    for _, entry in ipairs(lsdir_all(backups)) do
+        if entry.type == 1 and entry.name ~= "." and entry.name ~= ".." then
+            local previous = backups .. entry.name
+            local current = mount .. "app_store/" .. entry.name
+            if io.exists(current .. "/main.lua") and io.exists(current .. "/meta.json") then
+                rmdir_recursive(previous)
+            elseif not io.dexist(current) and os.rename(previous, current) then
+                log.info("exapp", "restored interrupted update", current)
+            else
+                log.warn("exapp", "update backup retained", previous)
+            end
+        end
+    end
+    local staged = mount .. ".exapp-stage/"
+    if io.dexist(staged) then rmdir_recursive(staged) end
 end
 
 --[[
@@ -1791,6 +1809,16 @@ local function app_task(app_path)
     -- install_component(组件名)：对每个 airui 组件类型应用三阶段管道
     local ui = safe_global("airui")
     my_env.airui = setmetatable({}, { __index = ui })
+    if managed_touch then
+        my_env.airui.touch_subscribe = function(callback)
+            assert(type(callback) == "function", "touch callback must be a function")
+            touch_callbacks[app_path] = callback
+            return true
+        end
+        my_env.airui.touch_unsubscribe = function()
+            touch_callbacks[app_path] = nil
+        end
+    end
 
     -- 禁止应用调用 airui.init 重新初始化 UI 系统
     my_env.airui.init = function(...)
@@ -2946,6 +2974,7 @@ end
 local co_id = exapp.open("/app_store/app_hello/")
 ]]
 function exapp.open(app_path)
+    if active_updates[app_path:gsub("/+$", "")] then return false end
     if app_registry[app_path] then
         log.info("exapp_open", "app already running:", app_path)
         return true
@@ -3298,97 +3327,56 @@ function exapp.list_duplicates()
     return duplicate_info, count
 end
 
---[[
-    解决重复应用冲突：保留指定存储位置的副本，删除其他所有副本
-
-    @param app_name string 应用目录名称
-    @param keep_storage_type string 保留的存储类型 key（如 "internal", "sd_tf", "little_flash"）
-    @return boolean 是否成功
-    @return string|nil 失败原因（成功时 nil）
-
-    功能说明：
-    1. 校验 app_name 和 keep_storage_type 是否在冲突表中存在
-    2. 删除其他存储位置的 app 目录和 data 目录（通过 rmdir_recursive）
-    3. 删除前检查 app 是否正在运行（正在运行的跳过删除，返回错误）
-    4. 更新 installed_info，指向保留的副本
-    5. 清理 duplicate_info[app_name]
-    6. 发布 APP_STORE_INSTALLED_UPDATED 通知 UI 刷新
-]]
-function exapp.resolve_duplicate(app_name, keep_storage_type)
+-- 解决重复应用冲突。keep_path 可用于区分同一介质上的两个目录。
+function exapp.resolve_duplicate(app_name, keep_storage_type, keep_path)
     local entries = duplicate_info[app_name]
-    if not entries or #entries < 2 then
-        return false, "该应用不存在冲突"
-    end
+    if not entries or #entries < 2 then return false, "该应用不存在冲突" end
 
-    -- 查找用户选择的保留条目
-    local keep_entry = nil
-    for _, e in ipairs(entries) do
-        if e.storage_type == keep_storage_type then
-            keep_entry = e
+    local keep_entry
+    for _, entry in ipairs(entries) do
+        if entry.storage_type == keep_storage_type and (not keep_path or keep_path == entry.path) then
+            keep_entry = entry
             break
         end
     end
     if not keep_entry then
         return false, "指定的存储位置不在冲突列表中"
     end
+    if not io.exists(keep_entry.path .. "main.lua") then
+        return false, "保留位置的程序文件不可用"
+    end
 
-    -- 删除其他副本
+    -- 每个副本的 data/ 在自己的应用目录中。只清除选中的副本目录。
+    local remaining = {keep_entry}
+    local removed = 0
     local failed_deletes = {}
-    for _, e in ipairs(entries) do
-        if e.storage_type ~= keep_storage_type then
-            -- 安全检查：正在运行的应用不能删除
-            if exapp.is_running(e.path) then
-                failed_deletes[#failed_deletes + 1] = e.storage_type .. "(正在运行)"
-                log.warn("exapp", "resolve_duplicate: skip running app:", e.path)
+    for _, entry in ipairs(entries) do
+        if entry ~= keep_entry then
+            if exapp.is_running(entry.path) or active_updates[entry.path:gsub("/+$", "")] then
+                failed_deletes[#failed_deletes + 1] = entry.storage_type .. "(正在运行)"
+                remaining[#remaining + 1] = entry
+                log.warn("exapp", "resolve_duplicate: skip running app:", entry.path)
+            elseif rmdir_recursive(entry.path) then
+                removed = removed + 1
+                log.info("exapp", "resolve_duplicate: removed duplicate:", app_name, "from", entry.path)
             else
-                local data_dirs = build_data_dirs(app_name)
-                -- 删除 app 主目录
-                local ok = rmdir_recursive(e.path)
-                if not ok then
-                    log.warn("exapp", "resolve_duplicate: failed to remove app dir:", e.path)
-                    failed_deletes[#failed_deletes + 1] = e.storage_type .. "(删除失败)"
-                else
-                    -- 删除该副本的 data 目录
-                    for _, dd in ipairs(data_dirs) do
-                        if io.dexist(dd) then
-                            rmdir_recursive(dd)
-                        end
-                    end
-                    log.info("exapp", "resolve_duplicate: removed duplicate:", app_name, "from", e.storage_type)
-                end
+                failed_deletes[#failed_deletes + 1] = entry.storage_type .. "(删除失败)"
+                remaining[#remaining + 1] = entry
+                log.warn("exapp", "resolve_duplicate: failed to remove app dir:", entry.path)
             end
         end
     end
-
+    installed_info[app_name] = keep_entry.app_info
+    duplicate_info[app_name] = #remaining > 1 and remaining or nil
+    if removed > 0 then
+        installed_cnt = math.max(1, installed_cnt - removed)
+        installed_total_count = installed_cnt
+        exapp.reset_storage_calibration()
+    end
+    sys.publish("APP_STORE_INSTALLED_UPDATED", installed_info)
     if #failed_deletes > 0 then
         return false, "部分删除失败: " .. table.concat(failed_deletes, ", ")
     end
-
-    -- 更新 installed_info 指向保留副本
-    installed_info[app_name] = {
-        cn_name = keep_entry.cn_name,
-        path = keep_entry.path,
-        version = keep_entry.version or "1.0.0",
-        category = "unknown",
-        description = "",
-        icon_path = keep_entry.icon_path or keep_entry.path .. "icon.png",
-        installed = true,
-        has_update = false,
-        zip_size_kb = 0,
-        origin_size_kb = 0,
-        installed_size_kb = 0,
-        total_downloads = 0,
-        install_time = keep_entry.install_time,
-        storage_type = keep_entry.storage_type,
-        mount_point = keep_entry.mount_point,
-        data_dirs = build_data_dirs(app_name),
-    }
-
-    -- 清理冲突记录
-    duplicate_info[app_name] = nil
-
-    sys.publish("APP_STORE_INSTALLED_UPDATED", installed_info)
-    log.info("exapp", "resolve_duplicate: resolved", app_name, "kept", keep_storage_type)
     return true, nil
 end
 
@@ -3403,7 +3391,7 @@ end
     - 读取每个子目录的 meta.json 文件
     - 解析应用信息并保存到 installed_info，同时记录 install_time
 ]]
-local function scan(base_dir, storage_type)
+local function scan(base_dir, storage_type, identities)
     local cnt = 0
     local max_per_page = 50   -- 每次最多扫描50个目录
     local offset = 0
@@ -3448,6 +3436,13 @@ local function scan(base_dir, storage_type)
 
                 -- 保存应用信息，包含 install_time 和 storage 信息
                 local app_name = app_dir.name
+                local store_aid = meta_data.store_aid
+                if type(store_aid) == "string" and store_aid:lower() == app_name:lower() then
+                    app_name = store_aid
+                end
+                local identity = app_name:lower()
+                app_name = identities[identity] or app_name
+                identities[identity] = app_name
                 local size_kb = tonumber(meta_data.origin_size_kb) or 0
                 local app_data = {
                     cn_name = meta_data.app_name_cn or "unknown",
@@ -3482,6 +3477,7 @@ local function scan(base_dir, storage_type)
                                 version = installed_info[app_name].version,
                                 install_time = installed_info[app_name].install_time,
                                 origin_size_kb = installed_info[app_name].origin_size_kb,
+                                app_info = installed_info[app_name],
                             }
                         }
                     end
@@ -3494,6 +3490,7 @@ local function scan(base_dir, storage_type)
                         version = app_data.version,
                         install_time = app_data.install_time,
                         origin_size_kb = app_data.origin_size_kb,
+                        app_info = app_data,
                     })
                     log.warn("exapp_init", "duplicate app found:", app_name,
                         "existing:", duplicate_info[app_name][1].storage_type,
@@ -3643,6 +3640,7 @@ end
     exapp.init("custom", { storage_type = "sd_tf", spi_id = 1, pin_cs = 12, speed = 20000000 })
 ]]
 function exapp.init(...)
+    if next(active_updates) then return false end
     local args = {...}
     local dev_type = args[1]
     local sdcard_opts = args[2]
@@ -3678,20 +3676,26 @@ function exapp.init(...)
         "little_flash=", storage_available.little_flash,
         "nand_flash=", storage_available.nand_flash)
 
+    -- 先恢复更换目录时意外中断的原地更新。
+    recover_updates("/")
+    if storage_available.sd_tf then recover_updates("/sd/") end
+    if storage_available.little_flash then recover_updates("/little_flash/") end
+
     -- 4. 扫描所有存储位置的 app_store 目录
     installed_info = {}
     duplicate_info = {}
     installed_cnt = 0
 
-    -- 内置文件系统永远扫描
-    installed_cnt = installed_cnt + scan("/app_store/", "internal")
+    -- 同一应用的目录在 FAT、LittleFS 和商城数据中可能使用不同大小写。
+    local identities = {}
+    installed_cnt = installed_cnt + scan("/app_store/", "internal", identities)
 
     -- 外部存储：仅在介质可用时扫描
     if storage_available.sd_tf then
-        installed_cnt = installed_cnt + scan("/sd/app_store/", "sd_tf")
+        installed_cnt = installed_cnt + scan("/sd/app_store/", "sd_tf", identities)
     end
     if storage_available.little_flash then
-        installed_cnt = installed_cnt + scan("/little_flash/app_store/", "little_flash")
+        installed_cnt = installed_cnt + scan("/little_flash/app_store/", "little_flash", identities)
     end
 
     installed_total_count = installed_cnt
@@ -4561,6 +4565,66 @@ local function report_result(aid, error_msg)
     end)
 end
 
+local function package_directory(root, aid)
+    local exact = root .. "/" .. aid .. "/"
+    if io.dexist(exact) then return exact end
+    local matched
+    for _, entry in ipairs(lsdir_all(root .. "/")) do
+        if entry.type == 1 and entry.name:lower() == aid:lower() then
+            if matched then return nil end
+            matched = entry.name
+        end
+    end
+    if matched then return root .. "/" .. matched .. "/" end
+end
+
+local function read_app_metadata(path)
+    local content = io.readFile(path .. "meta.json")
+    if not content then return nil end
+    local ok, meta = pcall(json.decode, content)
+    if ok and type(meta) == "table" then return meta end
+end
+
+local function record_metadata(path, aid, meta, listing)
+    meta.install_time = os.time()
+    meta.store_aid = aid
+    if listing then
+        meta.appid = listing.appid or meta.appid
+        meta.origin_size_kb = listing.origin_size_kb or meta.origin_size_kb
+        meta.total_downloads = listing.total_downloads or meta.total_downloads
+    end
+    local file = io.open(path .. "meta.json", "wb")
+    if not file then return false end
+    local wrote = file:write(json.encode(meta))
+    local closed = file:close()
+    return wrote and closed
+end
+
+local function installed_app_info(path, aid, meta, storage_type, mount, app_name, category)
+    local size_kb = tonumber(meta.origin_size_kb) or 0
+    return {
+        appid=meta.appid, cn_name=meta.app_name_cn or app_name or aid, path=path,
+        version=meta.version or "1.0.0", category=meta.category or category or "unknown",
+        description=meta.description or "", icon_path=path .. "icon.png", installed=true,
+        has_update=false, zip_size_kb=meta.zip_size_kb, origin_size_kb=size_kb, installed_size_kb=size_kb,
+        total_downloads=meta.total_downloads, install_time=meta.install_time,
+        storage_type=storage_type, mount_point=mount, data_dirs=build_data_dirs(aid),
+    }
+end
+
+local function cached_app(aid)
+    for _, entry in ipairs(remote_app_list.apps or {}) do
+        if tostring(entry.aid):lower() == tostring(aid):lower() then return entry end
+    end
+end
+
+local function refresh_store_list()
+    exapp.get_app_list({
+        category=remote_app_list.category, sort=remote_app_list.sort, page=remote_app_list.page,
+        size=remote_app_list.size or PAGE_LIMIT, query=remote_app_list.query or "",
+    })
+end
+
 --[[
 安装云端应用
 
@@ -4722,87 +4786,23 @@ function exapp.install_remote_app(aid, url, app_name, category, sort, _target_ro
 
         os.remove(temp_path)
 
-        local app_path = root_path .. "/" .. aid .. "/"
-        -- 安装后容量校验：估算解压后的占用大小，是否超过目标分区剩余空间
-        local app_dir_kb = 0
-        if io.dexist(app_path) or io.exists(app_path) then
-            app_dir_kb = dir_size_kb(app_path) or 0
-        end
+        local app_path = package_directory(root_path, tostring(aid))
+        local app_dir_kb = app_path and dir_size_kb(app_path) or 0
         local dest_free_kb = get_estimated_free_kb(mount_point) or 0
         if app_dir_kb > 0 and dest_free_kb > 0 and app_dir_kb > dest_free_kb then
-            -- 文件系统空间不足，清理已下载/解压的内容
-            if io.dexist(app_path) then rmdir_recursive(app_path) end
-            if io.exists(temp_path) then os.remove(temp_path) end
-            sys.publish("APP_STORE_ERROR","文件系统空间不足无法进行安装")
+            rmdir_recursive(app_path)
+            sys.publish("APP_STORE_ERROR", "文件系统空间不足无法进行安装")
             sys.publish("APP_STORE_ACTION_DONE", aid, "install", false)
             report_result(aid, "文件系统空间不足无法进行安装")
             return
         end
-        if io.dexist(app_path) then
-            local meta_path = app_path .. "meta.json"
-            if io.exists(meta_path) then
-                local meta_content = io.readFile(meta_path)
-                if meta_content then
-                    local ok, meta_data = pcall(json.decode, meta_content)
-                    if ok and type(meta_data) == "table" then
-                        -- 写入安装时间戳（本地 UTC 时间戳）和下载量
-                        local install_time = os.time()
-                        meta_data.install_time = install_time
-                        -- 从 remote_app_list.apps 中找到当前 aid 对应的记录
-                        local app_entry = nil
-                        if remote_app_list and remote_app_list.apps then
-                            for _, it in ipairs(remote_app_list.apps) do
-                                if tostring(it.aid) == tostring(aid) then
-                                    app_entry = it
-                                    break
-                                end
-                            end
-                        end
-                        -- 写入 appid、下载量和原始大小（优先使用服务端数据，否则保留 meta.json 原有值）
-                        if app_entry then
-                            if app_entry.appid then
-                                meta_data.appid = app_entry.appid
-                            end
-                            if app_entry.origin_size_kb then
-                                meta_data.origin_size_kb = app_entry.origin_size_kb
-                            end
-                            if app_entry.total_downloads then
-                                meta_data.total_downloads = app_entry.total_downloads
-                            end
-                        end
-
-                        local new_content = json.encode(meta_data)
-                        io.writeFile(meta_path, new_content)
-
-                        local size_kb = tonumber(meta_data.origin_size_kb) or 0
-                        installed_info[aid] = {
-                            appid = meta_data.appid,
-                            cn_name = meta_data.app_name_cn or app_name or aid,
-                            path = app_path,
-                            version = meta_data.version or "1.0.0",
-                            category = meta_data.category or category or "unknown",
-                            description = meta_data.description or "",
-                            icon_path = app_path .. "icon.png",
-                            installed = true,
-                            has_update = false,
-                            zip_size_kb = meta_data.zip_size_kb,
-                            origin_size_kb = size_kb,
-                            installed_size_kb = size_kb,
-                            total_downloads = meta_data.total_downloads,
-                            install_time = install_time,
-                            storage_type = storage_type,
-                            mount_point = mount_point,
-                            data_dirs = build_data_dirs(aid),
-                        }
-                        installed_cnt = installed_cnt + 1
-                        installed_total_count = installed_cnt
-                        -- 按1.3倍记录空间消耗（保守估计，避免多次安装后缓存低估导致装不下）
-                        -- 卸载时按installed_size_kb的实际值归还，保证长期准确性
-                        record_install_usage(mount_point, estimated_size_kb)
-                        sys.publish("APP_STORE_INSTALLED_UPDATED", installed_info)
-                    end
-                end
-            end
+        local meta = app_path and read_app_metadata(app_path)
+        if meta and record_metadata(app_path, aid, meta, cached_app(aid)) then
+            installed_info[aid] = installed_app_info(app_path, aid, meta, storage_type, mount_point, app_name, category)
+            installed_cnt = installed_cnt + 1
+            installed_total_count = installed_cnt
+            record_install_usage(mount_point, estimated_size_kb)
+            sys.publish("APP_STORE_INSTALLED_UPDATED", installed_info)
         end
 
         -- 验证安装是否成功：installed_info中已有该aid记录说明meta.json已成功处理
@@ -4812,22 +4812,13 @@ function exapp.install_remote_app(aid, url, app_name, category, sort, _target_ro
             report_result(aid, nil)
         else
             -- 安装失败：解压后应用数据异常（目录不存在、meta.json缺失或损坏等）
-            if io.dexist(app_path) then
-                rmdir_recursive(app_path)
-            end
+            if app_path then rmdir_recursive(app_path) end
             sys.publish("APP_STORE_ERROR", "安装失败：应用数据异常，请重试")
             sys.publish("APP_STORE_ACTION_DONE", aid, "install", false)
             report_result(aid, "安装失败：应用数据异常")
         end
 
-        -- 刷新当前列表（仅一次请求，保持用户当前页码不跳回第1页）
-        exapp.get_app_list({
-            category = remote_app_list.category,
-            sort = remote_app_list.sort,
-            page = remote_app_list.page,
-            size = remote_app_list.size or PAGE_LIMIT,
-            query = remote_app_list.query or ""
-        })
+        refresh_store_list()
     end)
 end
 
@@ -4851,6 +4842,12 @@ end
 exapp.uninstall_remote_app("app_hello", "工具", "recommend")
 ]]
 function exapp.uninstall_remote_app(aid, category, sort)
+    local item = installed_info[aid]
+    if item and active_updates[item.path:gsub("/+$", "")] then
+        sys.publish("APP_STORE_ERROR", "请等待应用更新完成")
+        sys.publish("APP_STORE_ACTION_DONE", aid, "uninstall", false)
+        return
+    end
     if not installed_info[aid] then
         sys.publish("APP_STORE_ERROR","应用未安装")
         sys.publish("APP_STORE_ACTION_DONE", aid, "uninstall", false)
@@ -4950,93 +4947,143 @@ end
 -- 更新应用
 exapp.update_remote_app("app_hello", "https://example.com/app_v2.zip", "Hello App V2", "工具", "recommend")
 ]]
+local function update_target(old, size_kb)
+    local mount = old.mount_point or "/"
+    local free = get_estimated_free_kb(mount)
+    if not free or free >= size_kb then return old.storage_type or "internal", mount end
+    for _, key in ipairs(storage_priority) do
+        local location = STORAGE_DEFS[key].mount_point
+        if location ~= mount and probe_storage(location) then
+            local available = get_estimated_free_kb(location)
+            if available and available >= size_kb then return key, location end
+        end
+    end
+end
+
+-- 更新前停掉正在运行的目标应用，等它退出后再替换程序文件。
+local function stop_app_for_update(app_path)
+    if not exapp.is_running(app_path) then return true end
+    exapp.close(app_path)
+    for _ = 1, 100 do
+        if not exapp.is_running(app_path) then return true end
+        sys.wait(100)
+    end
+    log.warn("exapp", "app did not exit in time:", app_path)
+    return false
+end
+
+local function replace_app(old_path, staged_path, mount, target)
+    staged_path = staged_path:gsub("/+$", "")
+    if old_path ~= target then
+        if io.dexist(target) then return false, "目标位置已有同名应用" end
+        if not os.rename(staged_path, target) then return false, "无法切换到新版本" end
+        if not rmdir_recursive(old_path) then log.warn("exapp", "previous copy retained", old_path) end
+        return true
+    end
+
+    local root = mount .. ".exapp-backup/"
+    local backup = root .. old_path:match("([^/]+)$")
+    if not io.dexist(root) and not io.mkdir(root) then return false, "无法创建更新备份目录" end
+    if io.dexist(backup) then return false, "存在待恢复的更新备份，重启后重试" end
+    if not os.rename(old_path, backup) then return false, "无法备份旧版本" end
+    if not os.rename(staged_path, target) then
+        if not os.rename(backup, old_path) then return false, "切换失败，重启后从备份恢复" end
+        return false, "切换失败，已恢复旧版本"
+    end
+    if not rmdir_recursive(backup) then log.warn("exapp", "update backup retained", backup) end
+    return true
+end
+
 function exapp.update_remote_app(aid, url, app_name, category, sort)
-    if not installed_info[aid] then
-        sys.publish("APP_STORE_ERROR", "应用未安装，无法更新")
-        sys.publish("APP_STORE_ACTION_DONE", aid, "update", false)
-        report_result(aid, "应用未安装，无法更新")
+    aid = tostring(aid)
+    local old = installed_info[aid]
+    local function finish(ok, reason)
+        if reason then sys.publish("APP_STORE_ERROR", reason) end
+        sys.publish("APP_STORE_ACTION_DONE", aid, "update", ok)
+        report_result(aid, reason)
+    end
+    if not aid or aid == "" or aid == "." or aid == ".." or aid:find("[/\\]") then
+        finish(false, "应用标识无效")
         return
     end
-
-    local old_path = installed_info[aid].path
-    local old_mount = installed_info[aid].mount_point or "/"
-    local old_type = installed_info[aid].storage_type or "internal"
-    sys.publish("APP_STORE_PROGRESS", aid, 0, "准备更新")
-
-    -- 计算所需空间（含100KB最低余量），确定安装目标位置
-    local origin_size = tonumber(installed_info[aid].origin_size_kb)
-    local needed = origin_size and origin_size > 0 and math.ceil(origin_size * 1.3 + MIN_FREE_SPACE_KB) or nil
-    local target_root = old_mount .. "app_store"  -- 默认原地更新
-    local need_migration = false
-
-    if needed then
-        local old_free = get_estimated_free_kb(old_mount)
-        if old_free and needed > old_free then
-            -- 当前挂载点空间不足，按优先级尝试其他存储位置
-            log.info("exapp", "old mount", old_mount, "full for update", aid, "need", needed, "free", old_free, "trying others")
-            local found = false
-            for _, type_key in ipairs(storage_priority) do
-                if type_key ~= old_type and storage_available[type_key] then
-                    local mp = STORAGE_DEFS[type_key].mount_point
-                    local free = get_estimated_free_kb(mp)
-                    if free and free >= needed then
-                        target_root = mp .. "app_store"
-                        log.info("exapp", "migrate", aid, "from", old_mount, "to", mp, "free", free, "KB")
-                        found = true
-                        need_migration = true
-                        break
-                    end
-                end
-            end
-            if not found then
-                log.error("exapp", "all storage full for update", aid, "need", needed, "KB")
-                sys.publish("APP_STORE_ERROR", "所有存储位置空间不足，无法更新")
-                sys.publish("APP_STORE_ACTION_DONE", aid, "update", false)
-                report_result(aid, "所有存储位置空间不足")
-                return
-            end
-        elseif not old_free then
-            log.warn("exapp", "cannot determine free space on", old_mount, "for update", aid, "proceeding anyway")
-        end
+    if not old or not network_ready then
+        finish(false, old and "当前无网络，请先连接网络" or "应用未安装，无法更新")
+        return
     end
-
-    -- 跨存储迁移：将data/复制到新位置，然后删除旧应用目录
-    if need_migration then
-        local new_app_root = target_root .. "/" .. aid .. "/"
-        if not io.dexist(target_root) then io.mkdir(target_root) end
-        if not io.dexist(new_app_root) then io.mkdir(new_app_root) end
-
-        -- 拷贝旧data/到新位置
-        local old_data = old_path .. "data/"
-        local new_data = new_app_root .. "data/"
-        if io.dexist(old_data) then
-            log.info("exapp", "migrating data from", old_data, "to", new_data)
-            copy_data_dir(old_data, new_data)
-        end
-
-        -- 删除旧应用目录（已迁移完成）
-        rmdir_recursive(old_path)
-        old_path = new_app_root
-    else
-        -- 原地更新：删除旧版本文件（保留 data/ 目录）
-        local list = lsdir_all(old_path)
-        for _, item in ipairs(list) do
-            if item.name ~= "data" then
-                local full_path = old_path .. item.name
-                if item.type == 1 then
-                    rmdir_recursive(full_path)
-                else
-                    os.remove(full_path)
-                end
-            end
-        end
+    local old_path = old.path:gsub("/+$", "")
+    if active_updates[old_path] then
+        finish(false, "请先关闭应用并等待更新结束")
+        return
     end
+    if duplicate_info[aid] then
+        log.warn("exapp", "update with duplicate copies", aid, "only", old_path, "will be replaced")
+    end
+    active_updates[old_path] = true
+    sys.taskInit(function()
+        local scratch, zip_path
+        local ok, applied, message = pcall(function()
+            if not stop_app_for_update(old.path) then
+                return false, "请先关闭应用并等待更新结束"
+            end
+            local listing = cached_app(aid)
+            local origin = tonumber(listing and listing.origin_size_kb) or tonumber(old.origin_size_kb) or 0
+            local data_path = old.path .. "data/"
+            local data_kb = io.dexist(data_path) and dir_size_kb(data_path) or 0
+            local type_key, mount = update_target(old, math.ceil((origin + data_kb) * 1.3 + MIN_FREE_SPACE_KB))
+            if not mount then return false, "所有存储位置空间不足，无法更新" end
 
-    -- 安装新版本到目标位置
-    installed_info[aid] = nil
-    duplicate_info[aid] = nil
-    installed_cnt = installed_cnt - 1
-    exapp.install_remote_app(aid, url, app_name, category, sort, target_root)
+            local stage_root = mount .. ".exapp-stage/"
+            if not io.dexist(stage_root) and not io.mkdir(stage_root) then return false, "无法创建更新目录" end
+            local base = stage_root .. aid:lower()
+            if not rmdir_recursive(base) or not io.mkdir(base) then return false, "无法创建更新目录" end
+            scratch = base
+            zip_path = "/ram/update_" .. aid .. ".zip"
+            local total, used = rtos.meminfo("psram")
+            local zip_kb = tonumber(listing and listing.zip_size_kb) or 300
+            if total and used and (total - used)/1024 < zip_kb * 1.3 then zip_path = scratch .. "/download.zip" end
+            os.remove(zip_path)
+            sys.publish("APP_STORE_PROGRESS", aid, 0, "正在下载更新")
+            local downloaded, reason = download_file(url, zip_path, aid, mount)
+            if not downloaded then return false, reason or "更新下载失败" end
+            if not unzip_file(zip_path, scratch .. "/", math.max(30000, math.ceil(origin/100)*1000)) then
+                return false, "更新包解压失败"
+            end
+            local staged = package_directory(scratch, tostring(aid))
+            local meta = staged and read_app_metadata(staged)
+            if not meta or type(meta.version) ~= "string" or not io.exists(staged .. "main.lua") then
+                return false, "更新包缺少入口或版本信息"
+            end
+            if listing and listing.ver and listing.ver ~= meta.version then
+                log.warn("exapp", "update package version differs from store listing", aid, listing.ver, meta.version)
+            end
+            if io.dexist(data_path) then
+                if not copy_data_dir(data_path, staged .. "data/") then return false, "无法完整备份应用数据" end
+            end
+            if not record_metadata(staged, aid, meta, listing) then return false, "无法保存应用安装记录" end
+
+            local target = mount == (old.mount_point or "/") and old_path
+                or mount .. "app_store/" .. old_path:match("([^/]+)$")
+            local changed, failure = replace_app(old_path, staged, mount, target)
+            if not changed then return false, failure end
+            installed_info[aid] = installed_app_info(target .. "/", aid, meta, type_key, mount, app_name, category)
+            exapp.reset_storage_calibration()
+            return true
+        end)
+        if zip_path then os.remove(zip_path) end
+        if scratch then rmdir_recursive(scratch) end
+        active_updates[old_path] = nil
+        if not ok then
+            log.warn("exapp", "update error", applied)
+            finish(false, "应用更新失败")
+        elseif not applied then
+            finish(false, message)
+        else
+            sys.publish("APP_STORE_INSTALLED_UPDATED", installed_info)
+            sys.publish("APP_STORE_PROGRESS", aid, 100, "更新完成")
+            finish(true)
+            refresh_store_list()
+        end
+    end)
 end
 
 -- 图标下载与缓存

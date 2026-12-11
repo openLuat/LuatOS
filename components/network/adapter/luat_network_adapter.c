@@ -341,6 +341,10 @@ static int tls_send(void *ctx, const unsigned char *buf, size_t len )
 	}
 }
 #endif
+
+/* need_close 通知上层连接已关闭。此值允许接收端继续读出 FIN 前的 TLS 数据。 */
+#define NW_CLOSE_DRAIN_TLS_FIN 2
+
 static int tls_recv(void *ctx, unsigned char *buf, size_t len )
 {
 #ifdef LUAT_USE_TLS
@@ -373,7 +377,8 @@ TLS_RECV:
 		}
 		return result;
 	}
-	return MBEDTLS_ERR_SSL_WANT_READ;
+	/* 收到 FIN 且 lwIP 的密文已读尽时，向 mbedTLS 返回 EOF。 */
+	return ctrl->need_close == NW_CLOSE_DRAIN_TLS_FIN ? 0 : MBEDTLS_ERR_SSL_WANT_READ;
 #else
 	return -1;
 #endif
@@ -866,6 +871,15 @@ static int network_state_shakehand(network_ctrl_t *ctrl, OS_EVENT *event, networ
 
 static int network_state_on_line(network_ctrl_t *ctrl, OS_EVENT *event, network_adapter_t *adapter)
 {
+	/* 排空期间若发生复位、传输错误、本地关闭或网络断开，立即终止接收。 */
+	if (ctrl->need_close == NW_CLOSE_DRAIN_TLS_FIN &&
+	    (event->ID == EV_NW_RESET || event->ID == EV_NW_SOCKET_ERROR ||
+	     event->ID == EV_NW_SOCKET_CLOSE_OK ||
+	     (event->ID == EV_NW_STATE && !event->Param2)))
+	{
+		ctrl->need_close = 1;
+		ctrl->new_rx_flag = 0;
+	}
 	if ((ctrl->need_close) || NW_WAIT_OFF_LINE == ctrl->wait_target_state)
 	{
 		return -1;
@@ -873,9 +887,20 @@ static int network_state_on_line(network_ctrl_t *ctrl, OS_EVENT *event, network_
 
 	switch(event->ID)
 	{
+	case EV_NW_SOCKET_REMOTE_CLOSE:
+#if defined(LUAT_USE_TLS) && defined(LUAT_USE_LWIP)
+		if (ctrl->adapter_index < NW_ADAPTER_INDEX_LWIP_NETIF_QTY &&
+		    ctrl->is_tcp && ctrl->tls_mode)
+		{
+			/* 对端 FIN 到达时，lwIP 接收队列里可能还有待 TLS 解密的尾部数据。 */
+			ctrl->need_close = NW_CLOSE_DRAIN_TLS_FIN;
+			ctrl->new_rx_flag = 1;
+			return -1;
+		}
+#endif
+		/* fall through */
 	case EV_NW_RESET:
 	case EV_NW_SOCKET_ERROR:
-	case EV_NW_SOCKET_REMOTE_CLOSE:
 	case EV_NW_SOCKET_CLOSE_OK:
 		ctrl->need_close = 1;
 		return -1;
@@ -2615,11 +2640,52 @@ NETWORK_TX_WAIT:
 int network_rx(network_ctrl_t *ctrl, uint8_t *data, uint32_t len, int flags, luat_ip_addr_t *remote_ip, uint16_t *remote_port, uint32_t *rx_len)
 {
 	if (!ctrl) return -1;
-	if (((ctrl->need_close && !ctrl->new_rx_flag) || (ctrl->socket_id < 0) || (ctrl->state != NW_STATE_ONLINE)))
+	NW_LOCK;
+	if ((ctrl->need_close && !ctrl->new_rx_flag) ||
+	    ctrl->socket_id < 0 || ctrl->state != NW_STATE_ONLINE)
 	{
+		NW_UNLOCK;
 		return -1;
 	}
-	NW_LOCK;
+#if defined(LUAT_USE_TLS) && defined(LUAT_USE_LWIP)
+	if (ctrl->need_close == NW_CLOSE_DRAIN_TLS_FIN)
+	{
+		/* 每次只交付当前已通过认证的 TLS 记录，后续记录截断或告警时仍能保留这段数据。 */
+		*rx_len = 0;
+		if (data && !len)
+		{
+			NW_UNLOCK;
+			return 0;
+		}
+
+		/* FIN 后不会再有新数据。仅在 mbedTLS 或套接字仍有缓存时重试 WANT_READ。 */
+		int n;
+		do
+		{
+			n = mbedtls_ssl_read(ctrl->ssl, data, data ? len : 0);
+		} while (n == MBEDTLS_ERR_SSL_WANT_READ &&
+		         (mbedtls_ssl_check_pending(ctrl->ssl) ||
+		          network_socket_receive(ctrl, NULL, 0, flags, NULL, NULL) > 0));
+
+		if (!data && !n)
+		{
+			/* 查询可读长度时保留当前记录的明文，留给下一次实际读取。 */
+			n = mbedtls_ssl_get_bytes_avail(ctrl->ssl);
+		}
+		if (n > 0)
+		{
+			*rx_len = n;
+		}
+		else
+		{
+			ctrl->need_close = 1;
+			ctrl->new_rx_flag = 0;
+			n = -1;
+		}
+		NW_UNLOCK;
+		return n < 0 ? -1 : 0;
+	}
+#endif
 	int result = -1;
 	ctrl->auto_mode = 1;
 	uint32_t read_len = 0;

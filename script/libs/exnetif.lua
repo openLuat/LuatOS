@@ -422,12 +422,20 @@ local function unsupported_wan(cfg)
     if cfg.LWIP_GP and not (socket.LWIP_GP and mobile and mobile.flymode) then return "LWIP_GP" end
     if cfg.ETHERNET and not (socket.LWIP_ETH and netdrv and netdrv.setup) then return "ETHERNET" end
     if cfg.ETHUSER1 and not (socket.LWIP_USER1 and netdrv and netdrv.setup) then return "ETHUSER1" end
-    if cfg.airlink_wifi or cfg.airlink_4G then
+    if cfg.airlink_wifi then
+        local wifi = cfg.airlink_wifi
+        if wifi.airlink_link_id ~= nil then
+            if not (airlink and airlink.setup) then return "AirLink instance" end
+        elseif not (airlink and airlink.init and airlink.start and netdrv and netdrv.setup and netdrv.WHALE) then
+            return "AirLink WHALE"
+        end
+        if not (socket.LWIP_STA and wlan and wlan.connect) then return "airlink_wifi" end
+    end
+    if cfg.airlink_4G then
         if not (airlink and airlink.init and airlink.start and netdrv and netdrv.setup and netdrv.WHALE) then
             return "AirLink WHALE"
         end
-        if cfg.airlink_wifi and not (socket.LWIP_STA and wlan and wlan.connect) then return "airlink_wifi" end
-        if cfg.airlink_4G and not socket.LWIP_GP_GW then
+        if not socket.LWIP_GP_GW then
             local uart = cfg.airlink_4G.airlink_type == airlink.MODE_UART
             if not (uart and cfg.airlink_4G.airlink_adapter) then return "airlink_4G" end
         end
@@ -513,10 +521,46 @@ local function airlink_wifi_hardware_init(config)
     log.info("airlink_wifi_hardware_init", "6205模组硬件初始化完成")
 end
 
--- airlink_wifi网卡开启（Air1601  WiFi方案）
+local function setup_airlink_wifi_instance(config, adapter)
+    local id = config.airlink_link_id
+    local options = {
+        drv = "air6205",
+        mode = config.airlink_type,
+        sta_adapter = adapter,
+    }
+    if config.airlink_type == airlink.MODE_UART then
+        options.uart_id = config.airlink_uart_id
+        options.baudrate = config.airlink_uart_baud or 2000000
+    else
+        options.spi_id = config.airlink_spi_id
+        options.cs = config.airlink_cs_pin
+        options.rdy = config.airlink_rdy_pin
+        options.speed = config.airlink_spi_speed or 20000000
+    end
+
+    local ok, rc = airlink.setup(id, options)
+    if not ok then
+        log.error("exnetif", "airlink.setup failed", id, rc)
+        return false
+    end
+
+    for _ = 1, 50 do
+        local ready_ok, ready = pcall(airlink.ready, id)
+        if ready_ok and ready then return true end
+        sys.wait(100)
+    end
+    log.error("exnetif", "AirLink handshake timeout", id)
+    return false
+end
+
+-- airlink_wifi 网卡开启，实例和旧单实例固件走各自的初始化 API。
 local function setup_airlink_wifi(config)
     airlink_wifi_hardware_init(config)
-    start_legacy_airlink(config, socket.LWIP_STA)
+    if config.airlink_link_id ~= nil then
+        if not setup_airlink_wifi_instance(config, socket.LWIP_STA) then return false end
+    else
+        start_legacy_airlink(config, socket.LWIP_STA)
+    end
 
     if not single_network_mode then
         available[socket.LWIP_STA] = connection_states.OPENED
@@ -526,7 +570,11 @@ local function setup_airlink_wifi(config)
 
     -- 初始化WiFi并连接路由器
     wlan.init()
-    sys.wait(1000)
+    if config.airlink_link_id == nil then
+        sys.wait(1000)
+    else
+        sys.wait(500)
+    end
     log.info("WiFi名称:", config.ssid)
     if not connect_wifi(config) then
         log.error("WiFi连接失败")

@@ -2057,12 +2057,16 @@ local function build_weather_card(parent)
     end
 end
 
---[[天气数据更新（WEATHER_UPDATED）：写入缓存后整卡重建
-    ——温度/状况文本长度、图标资源都可能变化，重建比逐控件 set_text 更稳]]
+--[[天气数据更新（WEATHER_UPDATED）：写入缓存后刷新天气区
+
+竖屏形制下天气并入时钟卡右半，独立天气卡不出（weather_h=0），
+build_weather_card 会直接 return —— 所以值必须写回 build_clock_card
+建的那几个控件（temps[1] 温度 / icon_text 地点|状况 / icon_img 图标），
+否则只改了缓存，屏上永远是兜底初值。
+独立天气卡（横屏 weather_h>0 时才存在）仍走整卡重建：
+温度/状况文本长度、图标资源都可能变化，重建比逐控件 set_text 更稳。]]
 local function on_weather_updated(data)
     if type(data) ~= "table" then return end
-    log.info("idle_win", "首页天气已刷新", tostring(data.city or weather_cache.city),
-        tostring(data.condition or weather_cache.condition), tostring(data.temp or weather_cache.temp))
     if data.city then weather_cache.city = data.city end
     if data.condition then weather_cache.condition = data.condition end
     if data.temp ~= nil then
@@ -2070,6 +2074,24 @@ local function on_weather_updated(data)
         weather_cache.temp = (type(data.temp) == "number") and (data.temp .. "℃") or tostring(data.temp)
     end
     if type(data.daily) == "table" then weather_cache.daily = data.daily end
+    -- 日志放在赋值后：这里打印的才是真写进控件的值（放前面只能证明收到了事件）
+    log.info("idle_win", "首页天气已刷新", tostring(weather_cache.city),
+        tostring(weather_cache.condition), tostring(weather_cache.temp))
+
+    if weather_ui then
+        if weather_ui.temps and weather_ui.temps[1] then
+            weather_ui.temps[1]:set_text(tostring(weather_cache.temp or ""))
+        end
+        if weather_ui.icon_text then
+            weather_ui.icon_text:set_text((weather_cache.city or "") .. "  " .. (weather_cache.condition or ""))
+        end
+        -- theme.image 在图标缺失时返回 nil，所以 icon_img 一定是判空后才有的 image 对象
+        local icon_path = weather_icon_path(weather_cache.condition)
+        if weather_ui.icon_img and icon_path then
+            pcall(weather_ui.icon_img.set_src, weather_ui.icon_img, icon_path)
+        end
+    end
+
     if not main_container then return end
     if weather_card then pcall(weather_card.destroy, weather_card); weather_card = nil end
     pcall(build_weather_card, main_container)

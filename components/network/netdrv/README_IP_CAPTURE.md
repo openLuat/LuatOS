@@ -46,7 +46,7 @@ CH390 原来的队列/分配失败返回方式保持不变，因此公共出口�
 | 1 | adapter | 1 | 网卡编号 |
 | 2 | direction | 1 | 0 RX，1 TX |
 | 3 | flags | 1 | 保留，固定为 0 |
-| 4 | sequence | 4 | 全局序号，允许回绕，丢弃也消耗序号 |
+| 4 | sequence | 4 | 全局序号，允许回绕，丢弃也消耗序号；PC 固定为 0 |
 | 8 | device_tick_ms | 8 | 设备单调毫秒时间 |
 | 16 | original_len | 2 | 原 IP 包长度 |
 | 18 | captured_len | 2 | 实际截取长度 |
@@ -71,3 +71,45 @@ Luatools 使用正常串口日志解析入口接收命令 21，不占用普通�
 - PCAP RAW 格式不保存额外的网卡编号或方向字段；这两个字段仅存在于日志协议中。
 
 日志带宽不足时抓包可能不完整，序号间隙可用于统计丢失记录。截取长度较小时，Wireshark 显示报文被截断属于预期。
+
+## PC 模拟器：AirLink / netdrv
+
+PC 默认启用编译支持，运行时仍默认关闭。使用相同的
+`netdrv.ctrl(id, netdrv.CTRL_IP_CAPTURE, 128)` 开启指定 netdrv 网卡；
+长度为 `0` 时关闭。初始化 AirLink 的 WHALE 网卡后、启动联网前开启，才能记录完整的联网过程。
+
+PC 的计数自增函数为空实现，`sequence` 和 `dropped` 保持为 0；其他平台沿用原有计数逻辑。
+
+- AirLink RX 复用 `luat_airlink_cmd_exec_ip_pkg()` 到 `luat_netdrv_pkg_input(CH_HW)` 的入口。
+- WHALE 的 lwIP TX 和 `dataout` 原始包 TX 都在提交 AirLink 队列前观察一次。
+  Lua 已通过 LWIP 层订阅接管的包不在此处记录；之后通过 `send_raw(CH_HW)` 发出时才记录。
+  TX 记录表示一次发送尝试，不能据此判断对端已经收到。
+- 仅记录经过这些 netdrv 路径的 IPv4/IPv6。PC 的普通 Winsock/POSIX socket 网卡
+  `socket.ETH0` 不进入该抓包路径。ARP 和以太网头不写入 RAW PCAP。
+- 直接保存到模拟器日志目录（默认 `pclogs`，可用 `--log-dir=<目录>` 指定），
+  文件名为 `luatos_pc_ip_<会话毫秒时间>_<进程号>_<序号>.pcap`。
+  第一个有效包到来时创建文件；每次运行、或全部网卡关闭后再次开启，使用新文件。
+  已有文件不会覆盖，单文件达到 200 MiB 前按完整记录换文件。
+- 抓包回调只复制到最多 64 条记录的队列，现有 Lua 消息循环负责追加文件，不新增 task。
+  队列满或争用时丢弃抓包副本，不阻断原网络转发；写文件失败会报告日志并停止接受副本，
+  全部关闭后重新开启可重试。每批记录刷新文件，关闭和正常退出时排空队列并关闭文件。
+- 时间戳由本机单调时钟映射到开启抓包时的 UTC 时间，精度为毫秒。
+  RAW PCAP 不保存网卡编号和收发方向；多个网卡开启时记录写入同一文件。
+
+软件验证位于 `bsp/pc/test/159.netdrv_ip_capture/`，包含 Lua API/TX 冒烟用例和
+PCAP 写入/轮转测试，以及真实 AirLink 解包、WHALE 出口和 PC 队列的集成测试：
+
+```powershell
+# 在仓库根目录运行，Python 测试使用 PATH 中的 gcc。
+python bsp/pc/test/159.netdrv_ip_capture/test_writer.py
+python bsp/pc/test/159.netdrv_ip_capture/test_integration.py
+python components/network/netdrv/tests/test_pkg_pbuf.py
+
+# 运行完整模拟器的 Lua API/TX 冒烟测试，无需接模块。
+cd bsp/pc
+cmd /c build_windows_64bit_msvc.bat
+build/out/luatos-lua.exe ../../testcase/common/scripts/ test/159.netdrv_ip_capture/
+```
+
+集成测试的硬件目的端、互斥锁和消息调度为测试桩，不代替实际并发和硬件测试。
+实机 AirLink UART/SPI 传输需要另接模块联调。

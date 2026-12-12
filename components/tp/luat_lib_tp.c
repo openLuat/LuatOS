@@ -453,6 +453,8 @@ static int l_tp_cal_set(lua_State *L, luat_tp_config_t *cfg)
 @return any 读取成功返回 table，失败返回 nil；启动受理或恢复成功返回 true，失败返回 false
 @return string 失败原因：not_calibrated（尚无结果）、busy（正在按压或标定）、unsupported（驱动不支持）、invalid_device（句柄无效）、invalid_data（记录不合法）
 @usage
+-- 注意, 仅电阻屏需要校准, 不支持电阻屏的平台没有本函数
+
 -- 开机 tp.init 成功后恢复，应用自行实现存取。
 local saved = load_calibration()
 if saved then tp.calibration(dev, saved) end
@@ -558,7 +560,9 @@ static int l_tp_wakeup(lua_State* L){
 static const rotable_Reg_t reg_tp[] =
 {
 	{ "init",	    ROREG_FUNC(l_tp_init)},
+    #if !defined(TYPE_EC718PM) && !defined(LUAT_USE_TP_TINY)
 	{ "calibration", ROREG_FUNC(l_tp_calibration)},
+    #endif
     { "sleep",	    ROREG_FUNC(l_tp_sleep)},
     { "wakeup",	    ROREG_FUNC(l_tp_wakeup)},
 

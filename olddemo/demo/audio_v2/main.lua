@@ -21,6 +21,9 @@ local speech_test = false
 
 local function audio_cb(request_index, event, param)
     log.info("audio_cb", request_index, event, param)
+	if (event == audio_v2.DEVICE_DATA) then
+        return
+    end
     if speech_test then
         if event == audio_v2.EXT_SRC_DONE then
             record_save_buff_cnt = 450  -- 第三方数据源完成后，为了让测试快速结束，假装录音完成400次了

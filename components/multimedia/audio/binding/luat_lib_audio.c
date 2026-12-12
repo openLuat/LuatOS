@@ -54,6 +54,8 @@ typedef struct {
     uint8_t is_busy:1;
     uint8_t is_record_file:1;
     uint8_t is_record_finish:1;
+    const luat_audio_speech_feeder_t *speech_feeder;
+    void *speech_feeder_ctx;
     luat_audio_request_block_t request;
 } l_audio_request_t;
 
@@ -80,8 +82,71 @@ typedef struct {
     luat_fifo_t *record_fifo;  // 录音数据FIFO
     uint8_t temp[LUAT_AUDIO_DATA_CACHE_LEN];
     int cb_ref; // 回调函数引用
+    const luat_audio_speech_feeder_t *pending_speech_feeder;
+    void *pending_speech_feeder_ctx;
+    luat_audio_pcma_tap_t pcma_tap;
+    void *pcma_tap_ctx;
 } l_audio_ctrl_t;
 static l_audio_ctrl_t _l_audio;
+
+int luat_audio_prepare_speech_feeder(const luat_audio_speech_feeder_t *feeder, void *ctx)
+{
+    if (!feeder || !feeder->on_record || !feeder->on_need) {
+        return -1;
+    }
+    _l_audio.pending_speech_feeder = feeder;
+    _l_audio.pending_speech_feeder_ctx = ctx;
+    return 0;
+}
+
+void luat_audio_cancel_speech_feeder(void)
+{
+    _l_audio.pending_speech_feeder = NULL;
+    _l_audio.pending_speech_feeder_ctx = NULL;
+}
+
+int luat_audio_bind_speech_feeder(uint8_t request_index,
+        const luat_audio_speech_feeder_t *feeder, void *ctx)
+{
+    if (request_index >= LUAT_AUDIO_REQUEST_MAX) {
+        return -1;
+    }
+    if (!feeder || !feeder->on_record || !feeder->on_need) {
+        return -1;
+    }
+    l_audio_request_t *l_req = &_l_audio.request_table[request_index];
+    l_req->speech_feeder = feeder;
+    l_req->speech_feeder_ctx = ctx;
+    return 0;
+}
+
+void luat_audio_unbind_speech_feeder(uint8_t request_index)
+{
+    if (request_index >= LUAT_AUDIO_REQUEST_MAX) {
+        return;
+    }
+    l_audio_request_t *l_req = &_l_audio.request_table[request_index];
+    l_req->speech_feeder = NULL;
+    l_req->speech_feeder_ctx = NULL;
+}
+
+int luat_audio_register_pcma_tap(luat_audio_pcma_tap_t cb, void *ctx)
+{
+    if (!cb) {
+        return -1;
+    }
+    _l_audio.pcma_tap = cb;
+    _l_audio.pcma_tap_ctx = ctx;
+    return 0;
+}
+
+void luat_audio_unregister_pcma_tap(luat_audio_pcma_tap_t cb)
+{
+    if (_l_audio.pcma_tap == cb) {
+        _l_audio.pcma_tap = NULL;
+        _l_audio.pcma_tap_ctx = NULL;
+    }
+}
 
 
 static int _l_audio_handler(lua_State *L, void* ptr) {
@@ -166,6 +231,8 @@ static int _l_audio_handler(lua_State *L, void* ptr) {
                 luat_llist_del(&l_req->node);
                 luat_llist_add_tail(&l_req->node, &_l_audio.request_free_list);
             }
+            l_req->speech_feeder = NULL;
+            l_req->speech_feeder_ctx = NULL;
             LLOGC(luat_audio_debug_flag,"lua request %d end", u_data.u8[0]);
             break;
         case LUAT_AUDIO_REQUEST_EVENT_DRIVER_START:
@@ -225,6 +292,7 @@ static int _l_audio_handler(lua_State *L, void* ptr) {
     return 1;
 }
 
+
 static void _l_audio_request_callback(uint32_t event, uint8_t *data, uint32_t param, struct luat_audio_request_block *request_block) {
     l_audio_request_t *l_req = (l_audio_request_t *)(request_block->user_data);
     l_audio_extern_source_t *l_extern_source;
@@ -242,6 +310,39 @@ static void _l_audio_request_callback(uint32_t event, uint8_t *data, uint32_t pa
         l_extern_source->is_decode_done = 1;
         break;
     }
+
+    /* 注册了 feeder 的 speech：GET/NEED 由 audio task 直接喂数，不再投 Lua。
+       tap 与 feeder 共用同一份录音 PCMA（对讲时复制到视频 PS）。 */
+    if (request_block->driver_work_mode == LUAT_AUDIO_DRIVER_MODE_SPEECH &&
+        l_req->speech_feeder) {
+        if (event == LUAT_AUDIO_REQUEST_EVENT_GET_NEW_DATA) {
+            uint8_t pcma[320];
+            uint32_t n;
+            while ((n = luat_fifo_read(_l_audio.record_fifo, pcma, sizeof(pcma))) > 0) {
+                l_req->speech_feeder->on_record(pcma, n, l_req->speech_feeder_ctx);
+                if (_l_audio.pcma_tap) {
+                    _l_audio.pcma_tap(pcma, n, _l_audio.pcma_tap_ctx);
+                }
+            }
+            return;
+        }
+        if (event == LUAT_AUDIO_REQUEST_EVENT_NEED_NEW_DATA) {
+            uint32_t free = luat_fifo_check_free_space(request_block->org_input_data_fifo);
+            if (free >= 160) {
+                uint8_t pcma[320];
+                uint16_t want = (uint16_t)(free > 320 ? 320 : free);
+                int got = l_req->speech_feeder->on_need(pcma, want, l_req->speech_feeder_ctx);
+                if (got > 0) {
+                    luat_fifo_write(request_block->org_input_data_fifo, pcma, (uint32_t)got);
+                }
+            }
+            /* 必须清：Lua 路径由 _l_audio_handler 清，这里提前 return 后
+               消息不再投递，不清就只回调一次（只播 20ms）。 */
+            request_block->is_data_callback_stop = 0;
+            return;
+        }
+    }
+
     rtos_msg_t msg;
 	msg.handler = _l_audio_handler;
 	msg.ptr = NULL;
@@ -260,7 +361,7 @@ void luat_audio_driver_device_data_callback(luat_audio_driver_probe_t probe, uin
 	u_data.u8[3] = probe.rx_bus_id;
 	msg.handler = _l_audio_handler;
 	msg.ptr = luat_heap_malloc(len);
-	msg.arg1 = LUAT_AUDIO_DEVICE_EVENT_RX_DATA;
+	msg.arg1 = u_data.u32;
 	msg.arg2 = len;
     if (msg.ptr) {
         memcpy(msg.ptr, rx_data, len);
@@ -807,7 +908,7 @@ DONE:
 
 /*
 全双工模式，可用于对讲
-@api audio_v2.speech(record_codec_id, save_buffer, record_callback_cnt, play_codec_id,one_play_block_len, sample_rate, data_bits, channel_nums, driver_probe_id, dsp_type)
+@api audio_v2.speech(record_codec_id, save_buffer, record_callback_cnt, play_codec_id, sample_rate, data_bits, channel_nums, driver_probe_id, dsp_type)
 @int 录音编码器id，见audio_v2.DATA_CODEC_TYPE_XXX，如果留空，则直接返回原始PCM数据。如果不留空，会检查sample_rate和data_bits是否符合解码器的要求
 @zbuff 录音数据回调时保存的buffer
 @int 每次录音回调的帧数，每一帧时间由编码器决定
@@ -822,6 +923,8 @@ DONE:
 @usage
 -- 双工对讲模式，编码器为AMR_WB，每10帧回调一次
 local result, request_index = audio_v2.speech(audio_v2.DATA_CODEC_TYPE_AMR_WB, save_buffer, 10)
+-- 引擎通过 C API 预注册 feeder 后，本请求的 GET/NEED 事件由 audio task
+-- 直接喂数，Lua 回调不再收到这两个事件。
 */
 static int l_audio_speech(lua_State *L) {
     int result = -1;
@@ -879,10 +982,16 @@ static int l_audio_speech(lua_State *L) {
     l_req->record_timeout_or_callback_frame = luaL_optinteger(L, 3, 0);
     l_req->is_record_file = 0;
     l_req->record_zbuff = ((luat_zbuff_t *)luaL_checkudata(L, 2, LUAT_ZBUFF_TYPE));
+    l_req->speech_feeder = _l_audio.pending_speech_feeder;
+    l_req->speech_feeder_ctx = _l_audio.pending_speech_feeder_ctx;
+    _l_audio.pending_speech_feeder = NULL;
+    _l_audio.pending_speech_feeder_ctx = NULL;
     LLOGC(luat_audio_debug_flag,"dsp type: %d", dsp_type);
-    result = luat_audio_request_speech(&l_req->request, driver_probe.probe_id?&driver_probe:NULL, play_codec_opts, record_codec_opts, &common_param, _l_audio.record_fifo, l_req->record_timeout_or_callback_frame,  
+    result = luat_audio_request_speech(&l_req->request, driver_probe.probe_id?&driver_probe:NULL, play_codec_opts, record_codec_opts, &common_param, _l_audio.record_fifo, l_req->record_timeout_or_callback_frame,
         NULL, 0, 0,_l_audio_request_callback, l_req, luat_audio_dsp_get_opts(dsp_type));
     if (result) {
+        l_req->speech_feeder = NULL;
+        l_req->speech_feeder_ctx = NULL;
         luat_llist_del(&l_req->node);
         luat_llist_add_tail(&l_req->node, &_l_audio.request_free_list);
     } else {

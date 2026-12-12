@@ -27,7 +27,6 @@ start 的 opts（稳定面）：
     audio_mode    native 专用，缺省 voip.AUDIO_MODE_I2S
     volume        native 专用，软件音量 0~1000
     aec           native 专用，布尔，默认 true
-    bridge_gain   bridge 专用，上行增益 1~8，默认 4
     debug         bridge 专用，audio_v2 调试日志
     tx            是否发送上行，默认 true。喊话/广播会话传 false：
                   只收流/播放，不产生任何 RTP 上行（对端常声明 sendonly）
@@ -243,22 +242,17 @@ M.pcm_to_alaw  = pcm_to_alaw
 M.alaw_to_pcm  = alaw_to_pcm
 M.pcm_gain     = pcm_gain
 
--- 毫秒单调时基：mcu.ticks() 是 tick 不是毫秒，ticks2 直接给秒+微秒
-local function now_ms()
-    local s, us = mcu.ticks2(0)
-    return s * 1000 + us // 1000
-end
-
 -- ==================== 麦克风采集（视频内嵌音频） ====================
 --[[
-audio_v2.record 把麦克风编成 RAW PCM，每 20ms 一帧(320 字节)。回调里只入队/
-切帧，由 on_frame 交给应用（通常是 client.push_ps_audio 编码进视频 PS）。
+audio_v2.record 优先用 G.711A 直采（160B/20ms），固件不支持时回退 RAW
+PCM（320B/20ms）。回调里只入队/切帧，由 on_frame 交给应用（通常是
+client.push_ps_audio 编码进视频 PS）。
 
 **与对讲互斥**：mic_start 拒绝在 voip 忙/对讲运行时启动；M.start 也会先
 mic_stop()。麦克风同一时刻只能服务一个去处。
 ]]
-local MIC_BACKLOG_FRAMES = 8    -- 音频回调一次最多保留的积压
-local MIC_QUEUE_FRAMES   = 10   -- 任务侧待发队列上限(200ms)
+local MIC_BACKLOG_FRAMES = 25   -- 音频回调最多保留的积压(500ms)
+local MIC_QUEUE_FRAMES   = 25   -- 任务侧待发队列上限(500ms)
 
 local mic = {
     buf = nil, req = nil, active = false,
@@ -266,6 +260,9 @@ local mic = {
     on_frame = nil, gain = 4, debug = false,
     err_logged = 0,
     rxq = {}, dropped = 0, gen = 0, pushed = 0,
+    -- G.711A 直接用音频驱动的编码器（C 实现），Lua 泵只转发；
+    -- RAW 才需要在 Lua 里 pcm_to_alaw（很慢，会把 VM 吃满）
+    alaw = false, frame_bytes = 320,
     -- 字节序判定：nil = 还没判；判定后固定用 true/false
     pcm_swap = nil, diag_frames = 0, diag_le = 0, diag_be = 0,
 }
@@ -280,14 +277,15 @@ local function mic_on_audio(_req, event)
     local n = mic.buf:used()
     if n == 0 then return end
 
-    -- 丢掉过老积压；按 16bit 样本对齐，否则后续字节序会整体错开
-    local keep = 320 * MIC_BACKLOG_FRAMES
+    -- 丢掉过老积压；按整帧对齐（RAW 16bit 时也要保证采样不错位）
+    local fb = mic.frame_bytes
+    local keep = fb * MIC_BACKLOG_FRAMES
     if n > keep then
         local drop = n - keep
-        drop = drop - drop % 2
+        drop = drop - drop % fb
         if drop > 0 then
             mic.buf:del(0, drop)
-            mic.dropped = mic.dropped + drop // 320
+            mic.dropped = mic.dropped + drop // fb
             n = n - drop
         end
     end
@@ -301,9 +299,9 @@ local function mic_on_audio(_req, event)
 
     mic.pcm_tail = mic.pcm_tail .. data
     local q = mic.rxq
-    while #mic.pcm_tail >= 320 do
-        q[#q + 1] = mic.pcm_tail:sub(1, 320)
-        mic.pcm_tail = mic.pcm_tail:sub(321)
+    while #mic.pcm_tail >= fb do
+        q[#q + 1] = mic.pcm_tail:sub(1, fb)
+        mic.pcm_tail = mic.pcm_tail:sub(fb + 1)
     end
     while #q > MIC_QUEUE_FRAMES do
         table.remove(q, 1)
@@ -348,25 +346,34 @@ end
 local function mic_pump_task(gen)
     while mic.active and mic.gen == gen do
         local q = mic.rxq
-        if #q > 0 then
+        -- 每次唤醒最多排空 25 帧（队列上限）：视频任务抢占 Lua VM 时
+        -- 唤醒可能只有 ~14 次/秒，每次只处理 1 帧就永远追不上 50 帧/秒
+        local n = 0
+        while #q > 0 and n < 25 do
+            n = n + 1
             local pcm = table.remove(q, 1)
-            local swap = mic.pcm_swap
-            if swap == nil then
-                local le, be = mic_abs_sums(pcm)
-                mic.diag_frames = mic.diag_frames + 1
-                mic.diag_le = mic.diag_le + le
-                mic.diag_be = mic.diag_be + be
-                if mic.diag_frames >= 50 then
-                    local nl = mic.diag_frames * 160
-                    mic.pcm_swap = (mic.diag_be * 2 < mic.diag_le)
-                    logi(("PCM 字节序判定 swap=%s LE均值=%d BE均值=%d")
-                         :format(tostring(mic.pcm_swap),
-                                 mic.diag_le // nl, mic.diag_be // nl))
+            local pcma, swap
+            if mic.alaw then
+                -- 驱动已经把 PCM 编成 160B A-law，直接转发
+                pcma, swap = pcm, false
+            else
+                swap = mic.pcm_swap
+                if swap == nil then
+                    local le, be = mic_abs_sums(pcm)
+                    mic.diag_frames = mic.diag_frames + 1
+                    mic.diag_le = mic.diag_le + le
+                    mic.diag_be = mic.diag_be + be
+                    if mic.diag_frames >= 50 then
+                        local nl = mic.diag_frames * 160
+                        mic.pcm_swap = (mic.diag_be * 2 < mic.diag_le)
+                        logi(("PCM 字节序判定 swap=%s LE均值=%d BE均值=%d")
+                             :format(tostring(mic.pcm_swap),
+                                     mic.diag_le // nl, mic.diag_be // nl))
+                    end
+                    swap = false      -- 判定前先按 LE 发，避免静音
                 end
-                swap = false      -- 判定前先按 LE 发，避免静音
+                pcma = pcm_to_alaw(pcm, mic.gain, swap)
             end
-
-            local pcma = pcm_to_alaw(pcm, mic.gain, swap)
             local ok, err = pcall(mic.on_frame, pcma)
             if not ok then
                 mic.err_logged = mic.err_logged + 1
@@ -375,13 +382,13 @@ local function mic_pump_task(gen)
                 end
             end
             mic.pushed = mic.pushed + 1
-            if mic.debug and mic.pushed % 50 == 0 then
+            if not mic.alaw and mic.debug and mic.pushed % 50 == 0 then
                 local mn, mx, avg, zc = mic_frame_stats(pcm, swap)
                 logi(("内嵌音频 已推 %d 次 PCM min=%d max=%d 均幅=%d 过零=%d/160 swap=%s")
                      :format(mic.pushed, mn, mx, avg, zc, tostring(swap)))
             end
         end
-        sys.wait(10)
+        sys.wait(5)
     end
 end
 
@@ -419,8 +426,9 @@ function M.mic_start(opts)
     if not (audio_v2 and audio_v2.record) then
         return false, "固件没有 audio_v2.record"
     end
-    if audio_v2.DATA_CODEC_TYPE_RAW == nil then
-        return false, "固件没有 RAW 录音模式"
+    local use_alaw = audio_v2.DATA_CODEC_TYPE_G711_ALAW ~= nil
+    if not use_alaw and audio_v2.DATA_CODEC_TYPE_RAW == nil then
+        return false, "固件没有 RAW/G711A 录音模式"
     end
     if audio_v2.debug then audio_v2.debug(opts.debug and true or false) end
     if audio_v2.get_driver_info then
@@ -431,7 +439,8 @@ function M.mic_start(opts)
     local okhw, wh = hw_prepare(opts)
     if not okhw then return false, wh end
     if not mic.buf then
-        mic.buf = zbuff.create(2048)
+        -- 25 帧 × 320B 留余量；视频编码抢占 Lua 时能多扛 500ms
+        mic.buf = zbuff.create(8192)
         if not mic.buf then return false, "zbuff 创建失败" end
     end
     audio_v2.on(audio_dispatch)
@@ -451,8 +460,13 @@ function M.mic_start(opts)
     if gain < 1 then gain = 1 elseif gain > 8 then gain = 8 end
     mic.gain = gain
     mic.debug = opts.debug and true or false
-    local ok, idx = audio_v2.record(mic.buf, 1,
-        audio_v2.DATA_CODEC_TYPE_RAW, 0, SAMPLE_RATE, 16, 1)
+    -- 优先 G.711A：编码在 C 侧完成，Lua 泵只转发 160B/帧，避免每帧
+    -- 做 160 次 Lua 数学运算（实测会占满 VM，泵掉到 18 帧/秒）
+    mic.alaw = use_alaw
+    mic.frame_bytes = use_alaw and 160 or 320
+    local codec = use_alaw and audio_v2.DATA_CODEC_TYPE_G711_ALAW
+                          or audio_v2.DATA_CODEC_TYPE_RAW
+    local ok, idx = audio_v2.record(mic.buf, 1, codec, 0, SAMPLE_RATE, 16, 1)
     if not ok then return false, "audio_v2.record 启动失败" end
     mic.req, mic.active = idx, true
     -- 采集泵：回调只入队，编码/推流在这里做（见 mic_on_audio 的说明）
@@ -460,7 +474,8 @@ function M.mic_start(opts)
     local gen = mic.gen
     sys.taskInit(function() mic_pump_task(gen) end)
     logi("麦克风采集已启动 request=" .. tostring(idx) ..
-         " (RAW PCM, gain=" .. tostring(mic.gain) .. ")")
+         (use_alaw and " (G711A)" or " (RAW PCM)") ..
+         " gain=" .. tostring(mic.gain))
     return true
 end
 
@@ -491,7 +506,7 @@ end
 
 -- ==================== 对讲 PCM 桥接（audio_v2.speech + voip.pcmIn/out） ====================
 --[[
-bridge 模式下 voip 只做 RTP/编码/JB，PCM 由应用通过 audio_v2 采/放：
+bridge 模式下 voip 只做 RTP/编码/JB，PCM 由 audio_v2 采/放（C 侧 audio 绑定搬运）：
 
     麦克风 PCM ── voip.pcmIn() → 对讲上行 RTP
     voip.pcmOut() → audio_v2.input() → 喇叭
@@ -501,148 +516,14 @@ mic_stop()，这里只喂 voip 上行。bridge 不再往视频 PS 推音频 —�
 双推会把两边节拍绑死，一边卡住两边都断。
 ]]
 local bridge = {
-    active = false, gen = 0, buf = nil, req = nil,
-    rxq = {}, rx_tail = "", pcm = "", need = false,
-    gain = 4, debug = false,
-    dbg = { rec = 0, rec_bytes = 0, rec_empty = 0, play = 0,
-            pcm_in = 0, pcm_cons = 0, pcm_err = 0, drop = 0, retry = 0,
-            loop_tx = 0, loop_rx = 0, input_calls = 0,
-            pcm_max_ms = 0, input_max_ms = 0 },
+    active = false, buf = nil, req = nil, debug = false,
 }
 
--- 上行只保留最近 5 帧（100ms）。再多就丢最旧的，绝不把延迟越积越大。
-local BRIDGE_RXQ_MAX = 5
-
-local function bridge_on_rec()
-    bridge.dbg.rec = bridge.dbg.rec + 1
-    local n = bridge.buf:used()
-    if n == 0 then
-        -- 事件到了但 save_buffer 是空的：编码器没产出（不是 RX 没数据）
-        bridge.dbg.rec_empty = bridge.dbg.rec_empty + 1
-        return
-    end
-    bridge.dbg.rec_bytes = bridge.dbg.rec_bytes + n
-    if bridge.dbg.rec == 1 then
-        logi("bridge 首次录音回调", n .. "字节PCMA")
-    end
-    local pcma = bridge.buf:toStr(0, n)
-    bridge.buf:del()
-    pcma = bridge.rx_tail .. pcma
-    bridge.rx_tail = ""
-    -- 切整帧：回调可能一次给好几帧（Lua 侧被 GC 拖慢时尤其明显），
-    -- 但 voip.pcmIn 的接口语义就是 20ms 一帧，这里统一切成 160 字节。
-    local pos, len = 1, #pcma
-    while len - pos + 1 >= 160 do
-        bridge.rxq[#bridge.rxq + 1] = pcma:sub(pos, pos + 159)
-        pos = pos + 160
-    end
-    if pos <= len then bridge.rx_tail = pcma:sub(pos) end
-    while #bridge.rxq > BRIDGE_RXQ_MAX do
-        table.remove(bridge.rxq, 1)
-        bridge.dbg.drop = bridge.dbg.drop + 1
-    end
-end
-
-local function bridge_on_play(_req)
-    bridge.dbg.play = bridge.dbg.play + 1
-    bridge.need = true
-end
-
---[[
-上行、下行分两个任务。
-
-上行任务只做 voip.pcmIn；下行任务只在播放事件到来时补 speech 播放 FIFO。
-拆开是为了定位/规避一类故障：audio_v2.input 内部会 suspend_all，一旦它变慢，
-同任务里的上行喂帧就会被一起拖住，表现为 rxq 溢出大量丢帧（2026-10-22 实测：
-录音 47 帧/秒，实际只喂进去 17 帧/秒，丢 131 帧）。
-]]
-local function bridge_tx_task()
-    bridge.gen = bridge.gen + 1
-    local gen = bridge.gen
-    sys.taskInit(function()
-        while bridge.active and bridge.gen == gen do
-            bridge.dbg.loop_tx = bridge.dbg.loop_tx + 1
-            if bridge.pcm == "" and #bridge.rxq > 0 then
-                local pcma = table.remove(bridge.rxq, 1)
-                bridge.pcm = pcm_gain(alaw_to_pcm(pcma), bridge.gain)
-            end
-
-            if bridge.pcm ~= "" then
-                bridge.dbg.pcm_in = bridge.dbg.pcm_in + 1
-                local t0 = now_ms()
-                local used = tonumber(voip.pcmIn(bridge.pcm)) or 0
-                local dt = now_ms() - t0
-                if dt > bridge.dbg.pcm_max_ms then bridge.dbg.pcm_max_ms = dt end
-                if used > 0 then
-                    bridge.dbg.pcm_cons = bridge.dbg.pcm_cons + used
-                    bridge.pcm = bridge.pcm:sub(used * 2 + 1)
-                    bridge.dbg.retry = 0
-                else
-                    -- -1 = voip 还没到 RUNNING / 不在 bridge 模式；0 = 环形缓冲满
-                    bridge.dbg.pcm_err = bridge.dbg.pcm_err + 1
-                    bridge.dbg.retry = bridge.dbg.retry + 1
-                    if bridge.dbg.pcm_err == 1 then
-                        log.warn("gb28181audio", "voip.pcmIn 未消费",
-                                 "返回=" .. tostring(used),
-                                 "状态=" .. tostring(voip.getState and voip.getState()))
-                    end
-                    if bridge.dbg.retry >= 40 then   -- 40 × 5ms = 200ms
-                        bridge.dbg.retry = 0
-                        bridge.dbg.drop = bridge.dbg.drop + 1
-                        bridge.pcm = ""
-                    end
-                end
-            end
-            sys.wait(5)
-        end
-    end)
-end
-
-local function bridge_rx_task()
-    local gen = bridge.gen
-    sys.taskInit(function()
-        while bridge.active and bridge.gen == gen do
-            bridge.dbg.loop_rx = bridge.dbg.loop_rx + 1
-            -- 下行：voip.pcmOut → PCM → PCMA → speech 播放输入。
-            -- 每次最多补 80ms；5ms 一拍，减少 suspend_all 次数。
-            if bridge.need then
-                bridge.need = false
-                local t0 = now_ms()
-                local _, _, free = audio_v2.input(bridge.req, "", false)
-                free = tonumber(free) or 0
-                if free >= 1 then
-                    local n = math.min(free, 640)
-                    local pcm = voip.pcmOut(n)
-                    local want = n * 2
-                    if not pcm then pcm = "" end
-                    if #pcm < want then
-                        pcm = pcm .. string.rep("\0", want - #pcm)
-                    elseif #pcm > want then
-                        pcm = pcm:sub(1, want)
-                    end
-                    audio_v2.input(bridge.req, pcm_to_alaw(pcm, 1), false)
-                end
-                bridge.dbg.input_calls = bridge.dbg.input_calls + 1
-                local dt = now_ms() - t0
-                if dt > bridge.dbg.input_max_ms then bridge.dbg.input_max_ms = dt end
-            end
-            sys.wait(5)
-        end
-    end)
-end
-
--- 单一 audio_v2 回调：按 request 分发到"麦克风采集"或"对讲 bridge"
+-- 单一 audio_v2 回调：对讲 bridge 的采/放由 C 侧桥接喂 voip，这里只剩麦克风采集
 audio_dispatch = function(req, event)
-    if event == audio_v2.REQUEST_GET_NEW_DATA then
-        if bridge.active and req == bridge.req then
-            bridge_on_rec()
-        elseif mic.active and req == mic.req then
-            mic_on_audio(req, event)
-        end
-    elseif event == audio_v2.REQUEST_NEED_NEW_DATA then
-        if bridge.active and req == bridge.req then
-            bridge_on_play(req)
-        end
+    if event == audio_v2.REQUEST_GET_NEW_DATA
+            and mic.active and req == mic.req then
+        mic_on_audio(req, event)
     end
 end
 
@@ -650,7 +531,8 @@ local function bridge_start(session, opts)
     if not (audio_v2 and audio_v2.speech and audio_v2.input) then
         return fail("audio_v2 不支持 speech/input")
     end
-    if not (voip and voip.setAudioMode and voip.pcmIn and voip.pcmOut) then
+    if not (voip and voip.setAudioMode and voip.pcmIn and voip.pcmOut
+            and voip.bind_speech and voip.unbind_speech) then
         return fail("voip 不支持 bridge")
     end
     if voip.AUDIO_MODE_BRIDGE == nil then
@@ -663,19 +545,22 @@ local function bridge_start(session, opts)
     -- 麦克风与对讲互斥
     M.mic_stop()
 
+    -- 麦克风采集请求(audio_v2.record)的 stop 是异步 deinit 的。speech 在
+    -- 它收尾前抢驱动会出现"请求起来了、回调永远不来"（voip rx 正常但 tx=0、
+    -- 喇叭无声），这里等它彻底退出再起 speech。
+    if audio_v2.is_all_done then
+        local waited = 0
+        while not audio_v2.is_all_done() and waited < 2000 do
+            sys.wait(20)
+            waited = waited + 20
+        end
+    end
+
     if not bridge.buf then
         bridge.buf = zbuff.create(2048)
         if not bridge.buf then return fail("zbuff 创建失败") end
     end
     bridge.buf:del()
-    bridge.rxq, bridge.rx_tail, bridge.pcm, bridge.need = {}, "", "", false
-    bridge.dbg = { rec = 0, rec_bytes = 0, rec_empty = 0, play = 0,
-                   pcm_in = 0, pcm_cons = 0, pcm_err = 0, drop = 0, retry = 0,
-                   loop_tx = 0, loop_rx = 0, input_calls = 0,
-                   pcm_max_ms = 0, input_max_ms = 0 }
-    bridge.gain = opts.bridge_gain or 4
-    if bridge.gain < 1 then bridge.gain = 1 end
-    if bridge.gain > 8 then bridge.gain = 8 end
     bridge.debug = opts.debug and true or false
 
     if voip.setAudioMode(voip.AUDIO_MODE_BRIDGE) == false then
@@ -707,26 +592,34 @@ local function bridge_start(session, opts)
     end
 
     audio_v2.on(audio_dispatch)
-    -- bridge 诊断期强制打开 audio_v2 内部日志；停止/失败时恢复到配置值
-    if audio_v2.debug then pcall(audio_v2.debug, true) end
+    -- audio_v2 内部日志只在显式 opts.debug 时打开：它会以 50 条/秒刷
+    -- "decode input fifo empty"，把串口里其它关键日志挤掉
+    if audio_v2.debug then pcall(audio_v2.debug, opts.debug and true or false) end
     --[[
     **全双工用 speech 单请求**：录音/播放共用同一个 I2S 时钟和请求块，
     避免 record + stream 两个独立请求各自跑块节奏（正是撕裂/倍速的来源）。
     RAW 编解码器在 speech 里被绑定拒绝，所以用 G.711A：录音回调给 PCMA，
     播放侧 input 也收 PCMA。dsp_type=0xFF：不绑 BSP 的 SpeexDSP。
+
+    speech 的 GET/NEED 由 voip 的 feeder 接管（voip.bind_speech 预注册），
+    该请求不再把事件投给 Lua；失败时取消 pending，避免影响后续请求。
     ]]
+    if not voip.bind_speech() then
+        pcall(voip.stop)
+        return fail("voip.bind_speech 失败")
+    end
     local ok, req = audio_v2.speech(
         audio_v2.DATA_CODEC_TYPE_G711_ALAW, bridge.buf, 1,
         audio_v2.DATA_CODEC_TYPE_G711_ALAW, SAMPLE_RATE, 16, 1, nil, 0xFF)
     if not ok then
+        pcall(voip.unbind_speech)
         pcall(voip.stop)
         if audio_v2.debug then pcall(audio_v2.debug, opts.debug and true or false) end
         return fail("audio_v2.speech 失败")
     end
 
     bridge.req, bridge.active = req, true
-    bridge_tx_task()
-    bridge_rx_task()
+    -- speech<->voip 的采样搬运在 voip 的 feeder 里（audio task 上下文）
     logi("对讲 bridge 已启动(speech G711A)",
          "req=" .. tostring(req), "麦克风只走对讲上行")
     return true
@@ -735,7 +628,6 @@ end
 local function bridge_stop()
     if not bridge.active and not bridge.req then return end
     bridge.active = false
-    bridge.gen = bridge.gen + 1          -- 让还在 sys.wait 的旧任务退出
     if bridge.req and audio_v2 and audio_v2.stop then
         pcall(audio_v2.stop, bridge.req)
     end
@@ -744,14 +636,7 @@ local function bridge_stop()
     if audio_v2 and audio_v2.debug then
         pcall(audio_v2.debug, bridge.debug and true or false)
     end
-    local d = bridge.dbg
-    logi("对讲 bridge 已关闭",
-         ("录音事件=%d 字节=%d 空=%d 播放事件=%d pcmIn=%d 已消费样本=%d 未消费=%d 丢帧=%d")
-         :format(d.rec, d.rec_bytes, d.rec_empty, d.play,
-                 d.pcm_in, d.pcm_cons, d.pcm_err, d.drop),
-         ("上行循环=%d 下行循环=%d 补包=%d pcm耗时=%dms 补包耗时=%dms")
-         :format(d.loop_tx, d.loop_rx, d.input_calls,
-                 d.pcm_max_ms, d.input_max_ms))
+    logi("对讲 bridge 已关闭")
 end
 
 --[[
@@ -766,7 +651,6 @@ end
     audio_mode    native 专用，缺省 voip.AUDIO_MODE_I2S
     volume        native 专用，软件音量 0~1000
     aec           native 专用，布尔，默认 true
-    bridge_gain   bridge 专用，上行增益 1~8，默认 4
     debug         bridge 专用，audio_v2 调试日志
     tx            是否发送上行，默认 true。喊话/广播会话传 false：
                   只收流/播放，不产生任何 RTP 上行（对端常声明 sendonly）
@@ -797,7 +681,6 @@ function M.start(session, opts)
         logi("voip 已自行结束(" .. tostring(voip.getState()) .. ")，清掉旧状态")
         running = false
         if active_mode == "bridge" then
-            bridge.gen = bridge.gen + 1
             bridge.active = false
         end
     end
@@ -930,8 +813,6 @@ function M.is_running()
     if running and not voip_alive() then
         running = false
         if active_mode == "bridge" then
-            -- 让还在 sys.wait 的 bridge 任务也退出；资源由 M.stop 清理
-            bridge.gen = bridge.gen + 1
             bridge.active = false
         end
         logi("voip 已自行结束(" .. tostring(voip.getState()) .. ")")
@@ -976,16 +857,6 @@ function M.stats()
             swap = mic.pcm_swap,
         },
     }
-    if active_mode == "bridge" then
-        local d = bridge.dbg
-        t.bridge = {
-            rec = d.rec, rec_bytes = d.rec_bytes, rec_empty = d.rec_empty,
-            play = d.play, pcm_in = d.pcm_in, pcm_cons = d.pcm_cons,
-            pcm_err = d.pcm_err, drop = d.drop, retry = d.retry,
-            queued = #bridge.rxq,
-            cur_frame_samples = #bridge.pcm // 2,
-        }
-    end
     return t
 end
 

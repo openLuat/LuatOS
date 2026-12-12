@@ -2173,6 +2173,9 @@ function M.flush_session(sess)
 
     -- **先收事件再泵**：TCP 建链完成才允许发，而那是异步到的
     poll_stream(sess)
+    -- C 侧 pacer 已接管发送节奏时，Lua 再泵一次既无意义，又会和视频/
+    -- 麦克风任务抢 Lua VM（实测会把 mic 泵饿到 ~1 次唤醒/秒）
+    if sess.pacer_on then return 0 end
     return gb.stream_pump(sess.stream, now_ms())
 end
 
@@ -2181,52 +2184,27 @@ end
 -- ------------------------------------------------------------------
 --[[
 直播时平台通常从**视频 PS 流**里取音频(PES stream_id=0xC0)，而不是另开
-一条 GB28181 音频会话。C 层的 ps_write_audio 没暴露到 Lua，但 PS 包格式
-是固定的，这里按 C 的逐字节规则构造，再走现成的 gb.stream_push 入**视频
-会话**的媒体队列 —— 不需要改 C、不需要重编固件。
-
-Pack Header 14 字节 + PES(0xC0) + PCMA。规则与
-luat_gb28181_ps.c 的 _write_pack_header/_write_pes_header 一致：
-SCR_base 直接取 90kHz PTS，mux_rate 固定 6106。
+一条 GB28181 音频会话。C 侧的 `stream_push_audio_ps` 负责切帧、PS 封装
+和入队，一次跨语言调用完成。
 ]]
-local PS_AUDIO_MUX_RATE = 6106
 local PS_AUDIO_FRAME_BYTES = 160   -- 8kHz × 20ms
+local PS_AUDIO_STEP_90K    = 1800  -- 160 样本 × 90000 / 8000
+-- 音频 PES 偏离最近一帧视频 PTS 超过 500ms 就重锚
+local PS_AUDIO_RESYNC_90K  = 500 * 90
 
-local function ps_audio_pack(pcma, pts_90k)
-    local base = pts_90k & 0x1FFFFFFFF
-    local p = base
-    local pack = string.char(
-        0x40 | (((base >> 30) & 0x07) << 3) | 0x04 | ((base >> 28) & 0x03),
-        (base >> 20) & 0xFF,
-        (((base >> 15) & 0x1F) << 3) | 0x04 | ((base >> 13) & 0x03),
-        (base >> 5) & 0xFF,
-        ((base & 0x1F) << 3) | 0x04,
-        0x01,
-        (PS_AUDIO_MUX_RATE >> 14) & 0xFF,
-        (PS_AUDIO_MUX_RATE >> 6) & 0xFF,
-        ((PS_AUDIO_MUX_RATE & 0x3F) << 2) | 0x03,
-        0xF8)
-
-    local pes_len = 3 + 5 + #pcma
-    if pes_len > 0xFFFF then pes_len = 0 end
-
-    local pts = string.char(
-        0x20 | (((p >> 30) & 0x07) << 1) | 0x01,
-        (p >> 22) & 0xFF,
-        (((p >> 15) & 0x7F) << 1) | 0x01,
-        (p >> 7) & 0xFF,
-        ((p & 0x7F) << 1) | 0x01)
-
-    return "\0\0\1\186" .. pack ..
-           "\0\0\1\192" .. string.char((pes_len >> 8) & 0xFF, pes_len & 0xFF) ..
-           string.char(0x84, 0x80, 0x05) .. pts .. pcma
+-- 32 位 PTS 回绕安全的距离
+local function pts_distance(a, b)
+    local d = (a - b) & 0xFFFFFFFF
+    if d >= 0x80000000 then d = 0x100000000 - d end
+    return d
 end
 
 --[[
 向**视频会话**推一段已编码的 G.711A，作为 PS 内嵌音频(PES 0xC0)。
 
 - 只用于点播会话；对讲音频会话的 stream 是 PT=8 裸 PCMA，不能混用；
-- 每 160 字节(20ms)一帧，PTS/RTP 时间戳都按 90kHz 推进 1440；
+- 每 160 字节(20ms)一帧，PTS/RTP 时间戳都按 90kHz 推进 1800；
+- 音频 PTS 以最近一帧视频的 PTS 为锚，偏差超过 500ms 自动重锚；
 - `ps_cfg.has_audio` 必须为 1，否则 PS 流头(PSM)里不会声明音频，
   平台可能不认后续的 0xC0。
 
@@ -2251,34 +2229,17 @@ function M.push_ps_audio(sess, pcma)
         return false
     end
 
-    local ts = sess.ps_audio_ts or sess.frame_ts or 0
-
-    --[[
-    优先用 C 绑定：切帧、PS 封装、入队一次跨语言调用完成。
-    新固件有 `gb.stream_push_audio_ps`；旧固件没有时回退到下面的 Lua 封包，
-    保证脚本本身与固件版本解耦。
-    ]]
-    if gb.stream_push_audio_ps then
-        local took = gb.stream_push_audio_ps(sess.stream, pcma, ts)
-        if took < PS_AUDIO_FRAME_BYTES then return false end
-        sess.ps_audio_ts = ts + (took // PS_AUDIO_FRAME_BYTES) *
-                           ((PS_AUDIO_FRAME_BYTES * 90) // 8)
-        M.flush_session(sess)
-        return true
+    -- 以最近一帧视频的 PTS 为锚：首帧、或偏差超过阈值(含对讲结束后的
+    -- 停顿)就重新对齐，避免音轨整体落后/超前
+    local vts = gb.stream_last_video_ts(sess.stream)
+    local ts = sess.ps_audio_ts
+    if not ts or (vts ~= 0 and pts_distance(ts, vts) > PS_AUDIO_RESYNC_90K) then
+        ts = (vts ~= 0) and vts or (sess.frame_ts or 0)
     end
 
-    local off, pushed = 0, 0
-    while #pcma - off >= PS_AUDIO_FRAME_BYTES do
-        local ps = ps_audio_pack(pcma:sub(off + 1, off + PS_AUDIO_FRAME_BYTES), ts)
-        if gb.stream_push(sess.stream, ps, ts & 0xFFFFFFFF) == 0 then
-            break
-        end
-        ts = ts + (PS_AUDIO_FRAME_BYTES * 90) // 8   -- 160 样本 × 90000/8000 = 1800
-        off = off + PS_AUDIO_FRAME_BYTES
-        pushed = pushed + 1
-    end
-    if pushed == 0 then return false end
-    sess.ps_audio_ts = ts
+    local took = gb.stream_push_audio_ps(sess.stream, pcma, ts)
+    if took < PS_AUDIO_FRAME_BYTES then return false end
+    sess.ps_audio_ts = ts + (took // PS_AUDIO_FRAME_BYTES) * PS_AUDIO_STEP_90K
     M.flush_session(sess)
     return true
 end

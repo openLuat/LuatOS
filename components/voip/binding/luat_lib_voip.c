@@ -23,6 +23,7 @@
 #endif
 #ifdef LUAT_USE_VOIP_BRIDGE
 #include "luat_voip_pcm_resampler.h"
+#include "luat_audio_request.h"
 #endif
 #include "rotable2.h"
 #include "luat_network_adapter.h"
@@ -30,6 +31,112 @@
 #include "luat_log.h"
 
 #include <string.h>
+
+#ifdef LUAT_USE_VOIP_BRIDGE
+/* speech <-> voip 的通用 feeder：audio task 直接调用，不经过 Lua。
+   只有 voip.bind_speech() 预注册后，audio_v2.speech 才把 GET/NEED 交给它。 */
+static int16_t voip_alaw_decode(uint8_t a)
+{
+    int sign, exp, data;
+    a ^= 0x55;
+    sign = a & 0x80;
+    exp = (a & 0x70) >> 4;
+    data = (a & 0x0F) << 4;
+    if (exp == 0) {
+        data += 8;
+    } else if (exp == 1) {
+        data += 0x108;
+    } else {
+        data = (data + 0x108) << (exp - 1);
+    }
+    return (int16_t)(sign ? data : -data);
+}
+
+static uint8_t voip_alaw_encode(int16_t pcm)
+{
+    /* 先 pcm>>3 再做段判断，段边界必须同样除以 8。
+       用未缩放的 0xFF..0x7FFF 会让 256 以上的样本全部落进第 0 段，
+       编码后再解码只剩 8~200，听感比标准 A-law 小 12~18dB。 */
+    static const int16_t seg_end[8] = {
+        0x1F, 0x3F, 0x7F, 0xFF, 0x1FF, 0x3FF, 0x7FF, 0xFFF
+    };
+    int v = pcm >> 3;
+    int mask, seg;
+    uint8_t aval;
+
+    if (v >= 0) {
+        mask = 0xD5;
+    } else {
+        mask = 0x55;
+        v = -v - 1;
+    }
+    for (seg = 0; seg < 8; seg++) {
+        if (v <= seg_end[seg]) break;
+    }
+    if (seg >= 8) return (uint8_t)(0x7F ^ mask);
+    aval = (uint8_t)(seg << 4);
+    if (seg < 2) aval |= (v >> 1) & 0x0F;
+    else aval |= (v >> seg) & 0x0F;
+    return (uint8_t)(aval ^ mask);
+}
+
+static int voip_speech_record(const uint8_t *pcma, size_t len, void *ctx)
+{
+    static uint8_t brg_logged;
+    int16_t pcm[320];
+    uint32_t i;
+    int br;
+    (void)ctx;
+    if (!pcma || len == 0) return 0;
+    if (len > sizeof(pcm) / sizeof(pcm[0])) {
+        len = sizeof(pcm) / sizeof(pcm[0]);
+    }
+    for (i = 0; i < len; i++) {
+        pcm[i] = voip_alaw_decode(pcma[i]);
+    }
+    br = voip_bridge_pcm_in(pcm, (uint16_t)len);
+    if (br < 0 && !(brg_logged & 1)) {
+        brg_logged |= 1;
+        LLOGW("voice bridge 上行未接通 ret=%d", br);
+    } else if (br >= 0 && !(brg_logged & 2)) {
+        brg_logged |= 2;
+        LLOGI("voice bridge 上行已接通 n=%u", (unsigned)len);
+    }
+    return (int)len;
+}
+
+static int voip_speech_need(uint8_t *pcma_out, size_t max_len, void *ctx)
+{
+    static uint8_t brg_logged;
+    int16_t pcm[320];
+    uint16_t want;
+    int got;
+    int i;
+    (void)ctx;
+    if (!pcma_out || max_len == 0) return 0;
+    want = (uint16_t)(max_len > sizeof(pcm) / sizeof(pcm[0])
+                      ? sizeof(pcm) / sizeof(pcm[0]) : max_len);
+    got = voip_bridge_pcm_out(pcm, want);
+    if (got <= 0) return 0;
+    for (i = 0; i < got; i++) {
+        pcma_out[i] = voip_alaw_encode(pcm[i]);
+    }
+    if (!(brg_logged & 4)) {
+        brg_logged |= 4;
+        LLOGI("voice bridge 下行已接通 got=%d", got);
+    }
+    return got;
+}
+
+static const luat_audio_speech_feeder_t voip_speech_feeder = {
+    .on_record = voip_speech_record,
+    .on_need   = voip_speech_need,
+};
+
+/* 音频组件可能没编进这个固件：弱符号，缺了就让 bind_speech 返回 false */
+extern int  luat_audio_prepare_speech_feeder(const luat_audio_speech_feeder_t *feeder, void *ctx) __attribute__((weak));
+extern void luat_audio_cancel_speech_feeder(void) __attribute__((weak));
+#endif
 
 #ifdef LUAT_USE_SRTP
 #define VOIP_SECURITY_META "voip.security"
@@ -434,6 +541,7 @@ voip.start({
     aec_agc = false,
     aec_delay_samples = 160,
     aec_tail = 120,
+    tx_mute = false,            -- 只收不发（喊话/广播）
     -- 可选：必须使用SDP协商结果；不填时禁用RTP DTMF。
     -- dtmf_rx_payload_type = 101, dtmf_tx_payload_type = 101,
     -- dtmf_clock_rate = 8000, dtmf_events = 65535,
@@ -1088,6 +1196,27 @@ static int l_voip_bridge_mute(lua_State *L)
 
 #include "rotable2.h"
 
+#ifdef LUAT_USE_VOIP_BRIDGE
+static int l_voip_bind_speech(lua_State *L)
+{
+    int ok = 0;
+    if (luat_audio_prepare_speech_feeder) {
+        ok = (luat_audio_prepare_speech_feeder(&voip_speech_feeder, NULL) == 0);
+    }
+    lua_pushboolean(L, ok);
+    return 1;
+}
+
+static int l_voip_unbind_speech(lua_State *L)
+{
+    if (luat_audio_cancel_speech_feeder) {
+        luat_audio_cancel_speech_feeder();
+    }
+    lua_pushboolean(L, 1);
+    return 1;
+}
+#endif
+
 static const rotable_Reg_t reg_voip[] =
 {
     { "start",      ROREG_FUNC(l_voip_start)},
@@ -1120,6 +1249,8 @@ static const rotable_Reg_t reg_voip[] =
 
 #ifdef LUAT_USE_VOIP_BRIDGE
     { "setAudioMode", ROREG_FUNC(l_voip_set_audio_mode)},
+    { "bind_speech",   ROREG_FUNC(l_voip_bind_speech)},
+    { "unbind_speech", ROREG_FUNC(l_voip_unbind_speech)},
     { "pcmIn",      ROREG_FUNC(l_voip_pcm_in)},
     { "pcmOut",     ROREG_FUNC(l_voip_pcm_out)},
     { "pcmResampler", ROREG_FUNC(l_voip_pcm_resampler)},

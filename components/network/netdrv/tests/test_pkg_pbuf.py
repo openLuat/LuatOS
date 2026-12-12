@@ -8,7 +8,7 @@ NET = Path(__file__).resolve().parents[1]
 HEADERS = {
     'luat_netdrv_pkg.h': (NET / 'include/luat_netdrv_pkg.h').read_text(encoding='utf-8'),
     'luat_netdrv_capture.h': (NET / 'include/luat_netdrv_capture.h').read_text(encoding='utf-8'),
-    'luat_base.h': '#include <stdint.h>\n#include <stddef.h>\n#include <string.h>\n',
+    'luat_base.h': '#include <stdint.h>\n#include <stddef.h>\n#include <string.h>\n#define LUAT_WEAK __attribute__((weak))\n',
     'luat_mem.h': 'void *luat_heap_malloc(size_t);\nvoid luat_heap_free(void *);\n',
     'luat_mcu.h': '#include <stdint.h>\nuint64_t luat_mcu_tick64_ms(void);\n',
     'luat_log.h': '#define LLOGW(...) ((void)0)\n#define LUAT_LOG_INFO 1\nvoid luat_log_log(int, const char *, const char *, ...);\n',
@@ -97,6 +97,7 @@ uint16_t pbuf_copy_partial(const struct pbuf *p, void *out, uint16_t count, uint
 }
 int luat_netdrv_capture_log_write(const uint8_t *p, size_t len) {
     if (reject_capture) return -1;
+    assert(p[4] || p[5] || p[6] || p[7]);
     assert(len <= sizeof(last_record)); ++records; last_length = len; memcpy(last_record, p, len); return 0;
 }
 int luat_netdrv_napt_get_gw_adapter(void) { return gateway; }

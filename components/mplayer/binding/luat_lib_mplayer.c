@@ -34,8 +34,10 @@ static int l_mplayer_open(lua_State *L) {
     LuaMediaPlayer *ud = (LuaMediaPlayer *)lua_newuserdata(L, sizeof(LuaMediaPlayer));
     memset(ud, 0, sizeof(LuaMediaPlayer));
 
+#ifdef LUAT_USE_MP4PLAYER
     extern int sound_dev_init(void);
     sound_dev_init();
+#endif
 
     ud->m = luat_mplayer_open(path);
     if (!ud->m) {

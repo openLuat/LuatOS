@@ -10,10 +10,10 @@
 #include "luat_mplayer.h"
 #include "luat_display.h"
 
+#ifdef LUAT_USE_MP4PLAYER
 /** MP4 解码器*/
 #include "mp4_decode.h"
-/* YUV420P -> RGB565 转换接口(YUV_RGB_Param / YUV_RGB_565), 实现在 yuv_rgb_565.s */
-#include "yuv_rgb_565.h"
+#endif
 
 /* 解码线程(基于 FreeRTOS; 信号量/挂起操作用到) */
 #include "FreeRTOS.h"
@@ -39,6 +39,7 @@
 #define MPLAYER_RS_STACK     8 * 1024
 #define MPLAYER_RS_PRIO      45   /* 略低于解码线程, 不抢占解码 */
 
+#ifdef LUAT_USE_MP4PLAYER
 /*视频渲染层*/
 struct luat_display_layer_data g_video_layer = { 0 };
 
@@ -95,24 +96,6 @@ static int mplayer_video_buf_prepare(int width, int height)
 
     g_video_layer.buffer = s_video_buf;
     return 0;
-}
-
-/*显示器输出*/
-static void disp_output(int width, int height, unsigned char **yuv, int *linesize)
-{
-    YUV_RGB_Param p;
-
-    if (g_video_layer.buffer == NULL || !g_video_layer.enable) {
-        return;
-    }
-
-    p.y_src     = yuv[0];
-    p.u_src     = yuv[1];
-    p.v_src     = yuv[2];
-    p.y_stride  = linesize[0];
-    p.uv_stride = linesize[1];
-
-    YUV_RGB_565(g_video_layer.buffer, width, height, &p);
 }
 
 /* MP4 解码线程入口*/
@@ -223,6 +206,7 @@ static void mplayer_stop_mp4_thread(luat_mplayer_t *m) {
         m->render_done_sem = NULL;
     }
 }
+#endif /* LUAT_USE_MP4PLAYER */
 
 /* 按文件扩展名识别媒体类型 */
 static MediaType luat_mplayer_detect_type(const char *path) {
@@ -242,10 +226,13 @@ static MediaType luat_mplayer_detect_type(const char *path) {
 
 /* 按媒体类型加载解码器, 失败返回 NULL */
 static void *luat_mplayer_load(MediaType type, const char *path) {
+#ifdef LUAT_USE_MP4PLAYER
     if (type == MEDIA_TYPE_MP4) {
         /* mp4/m4v: 已接入 */
         return (void *)loadmovie_mp4(path);
-    } else if (type == MEDIA_TYPE_MP3) {
+    } else
+#endif
+    if (type == MEDIA_TYPE_MP3) {
         /* MP3 走 AUDIO_V2 框架(luat_audio_request_play_files), 不在此加载解码器 */
         return NULL;
     }
@@ -257,12 +244,15 @@ static void *luat_mplayer_load(MediaType type, const char *path) {
 
 /* 按媒体类型停止并释放解码器 */
 static void luat_mplayer_unload_media(void *media, MediaType type) {
+#ifdef LUAT_USE_MP4PLAYER
     if (type == MEDIA_TYPE_MP4) {
         movie_mp4 *mp4 = (movie_mp4 *)media;
         movie_mp4_stop(mp4);
         movie_mp4_release(mp4);
         return;
-    } else if (type == MEDIA_TYPE_MP3) {
+    } else
+#endif
+    if (type == MEDIA_TYPE_MP3) {
         /* AUDIO_V2 的请求/解码器由 mplayer_v2_destroy 释放, 这里无需处理 */
         return;
     }
@@ -310,9 +300,12 @@ int luat_mplayer_close(luat_mplayer_t *m) {
     if (!m || !m->is_open) return -1;
     /* 先停解码线程(解码线程可能因 pump 在跑, 需先回收),
      * 最后释放解码器与显示缓冲 */
+#ifdef LUAT_USE_MP4PLAYER
     if (m->media_type == MEDIA_TYPE_MP4) {
         mplayer_stop_mp4_thread(m);
-    } else if (m->media_type == MEDIA_TYPE_MP3) {
+    } else
+#endif
+    if (m->media_type == MEDIA_TYPE_MP3) {
         /* AUDIO_V2 请求取消 + 上下文释放 */
     }
     if (m->media) {
@@ -321,9 +314,11 @@ int luat_mplayer_close(luat_mplayer_t *m) {
     }
 
     /* 视频层缓冲是全局单实例(LCDC 只有一层视频层), MP4 播放器关闭时关层并归还 */
+#ifdef LUAT_USE_MP4PLAYER
     if (m->media_type == MEDIA_TYPE_MP4) {
         mplayer_video_buf_release();
     }
+#endif
 
     m->is_open = 0;
     luat_heap_free(m);
@@ -337,6 +332,7 @@ int luat_mplayer_play(luat_mplayer_t *m) {
         return 0;
     }
     if (!m->media) return -1;
+#ifdef LUAT_USE_MP4PLAYER
     if (m->media_type == MEDIA_TYPE_MP4) {
         movie_mp4 *mp4 = (movie_mp4 *)m->media;
         int eos = (mp4->movie_status == MOVIE_MP4_STAT_EOS);
@@ -358,6 +354,7 @@ int luat_mplayer_play(luat_mplayer_t *m) {
         /* 解码线程内联泵帧+渲染与帧节拍, 无需独立渲染线程 */
         return 0;
     }
+#endif
     /* TODO: 按类型播放, 例如:
      *   MEDIA_TYPE_WAV  -> return wave_play((WAVE *)m->media);
      *   MEDIA_TYPE_FLAC -> return flac_play((flac_t *)m->media); */
@@ -370,9 +367,11 @@ int luat_mplayer_pause(luat_mplayer_t *m) {
 
     }
     if (!m->media) return -1;
+#ifdef LUAT_USE_MP4PLAYER
     if (m->media_type == MEDIA_TYPE_MP4) {
         return movie_mp4_pause((movie_mp4 *)m->media);
     }
+#endif
     /* TODO: 按类型暂停, 例如:
      *   MEDIA_TYPE_WAV  -> return wave_pause((WAVE *)m->media);
      *   MEDIA_TYPE_FLAC -> return flac_pause((flac_t *)m->media); */
@@ -385,9 +384,11 @@ int luat_mplayer_resume(luat_mplayer_t *m) {
 
     }
     if (!m->media) return -1;
+#ifdef LUAT_USE_MP4PLAYER
     if (m->media_type == MEDIA_TYPE_MP4) {
         return movie_mp4_resume((movie_mp4 *)m->media);
     }
+#endif
     /* TODO: 按类型恢复, 例如:
      *   MEDIA_TYPE_WAV  -> return wave_resume((WAVE *)m->media);
      *   MEDIA_TYPE_FLAC -> return flac_resume((flac_t *)m->media); */
@@ -401,10 +402,12 @@ int luat_mplayer_stop(luat_mplayer_t *m) {
         return 0;
     }
     if (!m->media) return -1;
+#ifdef LUAT_USE_MP4PLAYER
     if (m->media_type == MEDIA_TYPE_MP4) {
         mplayer_stop_mp4_thread(m);
         return movie_mp4_stop((movie_mp4 *)m->media);
     }
+#endif
     /* TODO: 按类型停止, 例如:
      *   MEDIA_TYPE_WAV  -> return wave_stop((WAVE *)m->media);
      *   MEDIA_TYPE_FLAC -> return flac_stop((flac_t *)m->media); */
@@ -417,9 +420,11 @@ int luat_mplayer_is_playing(luat_mplayer_t *m) {
 
     }
     if (!m->media) return -1;
+#ifdef LUAT_USE_MP4PLAYER
     if (m->media_type == MEDIA_TYPE_MP4) {
         return movie_mp4_isplay((movie_mp4 *)m->media);
     }
+#endif
     /* TODO: 按类型查询, 例如:
      *   MEDIA_TYPE_WAV  -> return wave_isplay((WAVE *)m->media);
      *   MEDIA_TYPE_FLAC -> return flac_isplay((flac_t *)m->media); */
@@ -428,6 +433,7 @@ int luat_mplayer_is_playing(luat_mplayer_t *m) {
 
 int luat_mplayer_set_rect(luat_mplayer_t *m, int x, int y, int w, int h) 
 {
+#ifdef LUAT_USE_MP4PLAYER
     if (!m || !m->is_open) return -1;
     if (!m->media) return -1;
     if (m->media_type != MEDIA_TYPE_MP4) {
@@ -482,19 +488,25 @@ int luat_mplayer_set_rect(luat_mplayer_t *m, int x, int y, int w, int h)
         return -1;
     }
 
-    /* 注册逐帧回调: 解码线程拿到 YUV420P 后由 disp_output 转 RGB565 写入视频层缓冲 */
-    return movie_mp4_set_disp_adapter(mp4, disp_output);    //设置显示器
+    /* 逐帧回调: F101 走 VE 硬解输出 NV12, 后续直接送 DE 视频层, 不做 YUV->RGB565 */
+    return movie_mp4_set_disp_adapter(mp4, NULL);
+#else
+    (void)m; (void)x; (void)y; (void)w; (void)h;
+    return -1;
+#endif
 }
 
 int luat_mplayer_set_audio_enable(luat_mplayer_t *m, int en) {
     if (!m || !m->is_open) return -1;
     if (!m->media) return -1;
+#ifdef LUAT_USE_MP4PLAYER
     if (m->media_type == MEDIA_TYPE_MP4) {
         /* 写 movie->audio_en, 解码线程轮询生效; 播放中/暂停均可切换 */
         movie_mp4 *mp4 = (movie_mp4 *)m->media;
         mp4->audio_en = en;
         return 0;
     }
+#endif
     /* 音频类型无此语义 */
     return -1;
 }
@@ -502,9 +514,11 @@ int luat_mplayer_set_audio_enable(luat_mplayer_t *m, int en) {
 int luat_mplayer_set_layer_visible(luat_mplayer_t *m, int visible) {
     if (!m || !m->is_open) return -1;
     if (!m->media) return -1;
+#ifdef LUAT_USE_MP4PLAYER
     if (m->media_type == MEDIA_TYPE_MP4) {
         return 0;//movie_mp4_set_layer_visible((movie_mp4 *)m->media, visible);
     }
+#endif
     /* 音频类型无视频图层 */
     return -1;
 }
@@ -515,9 +529,11 @@ int luat_mplayer_is_paused(luat_mplayer_t *m) {
 
     }
     if (!m->media) return -1;
+#ifdef LUAT_USE_MP4PLAYER
     if (m->media_type == MEDIA_TYPE_MP4) {
         return movie_mp4_ispause((movie_mp4 *)m->media);
     }
+#endif
     /* 音频解码器(wav/flac)未提供"是否暂停"查询, 直接视为未暂停 */
     return 0;
 }
@@ -533,6 +549,7 @@ int luat_mplayer_info(luat_mplayer_t *m, luat_mplayer_info_t *info) {
         return 0;
     }
     if (!m->media) return -1;
+#ifdef LUAT_USE_MP4PLAYER
     if (m->media_type != MEDIA_TYPE_MP4) {
         /* 其余音频类型(wav/flac): 仅返回类型, 各解码器信息字段结构不同 */
         return 0;
@@ -552,5 +569,6 @@ int luat_mplayer_info(luat_mplayer_t *m, luat_mplayer_info_t *info) {
         case MOVIE_MP4_STAT_EOS:   info->status = LUAT_MPLAYER_STAT_EOS;   break;
         default:                   info->status = LUAT_MPLAYER_STAT_UNKNOWN; break;
     }
+#endif
     return 0;
 }
